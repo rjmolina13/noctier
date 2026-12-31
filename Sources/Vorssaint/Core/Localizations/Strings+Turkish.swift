@@ -722,6 +722,7 @@ extension Strings {
         reviewHighlights: "Yenilikler turunu incele",
         viewOnGitHub: "GitHub’da görüntüle",
         aboutForkPrefix: "Çatallanan proje:",
+        aboutForkSummary: "Noctier, menü çubuğu tepsi yönetimi, özelleştirilebilir menü çubuğu izleyicileri, Antigravity/Gemini yapay zekâ takibi ve topluluk düzeltmeleri ekleyen yerel öncelikli bir Vorssaint çatalıdır.",
 
         obContinue: "Devam",
         obBack: "Geri",

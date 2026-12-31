@@ -1166,9 +1166,9 @@ enum OnboardingInfo {
 
 /// The one-time tour of this release's headline feature, shown after updating.
 enum UpdateHighlightsInfo {
-    // Keep this marker unchanged for every stable patch in the 3.4 series.
-    static let releaseVersion = "3.4.0"
-    static let betaSeenVersion = "3.4.0-beta.1"
+    // Keep this marker unchanged for every stable patch in the 4.0 series.
+    static let releaseVersion = "4.0.0"
+    static let betaSeenVersion = "4.0.0-beta.1"
 
     static func matchesRelease(_ appVersion: String) -> Bool {
         guard let version = UpdateServiceSupport.SemanticVersion(raw: appVersion),
@@ -1220,7 +1220,7 @@ enum SupportUpdateIntroInfo {
     /// The stable release that gets this invitation, and the patches after it,
     /// which share one completion marker. The next stable update also includes
     /// people who completed the previous invitation.
-    static let releaseVersion = "3.4.7"
+    static let releaseVersion = "4.0.0"
 
     // Older beta onboarding wrote the release version before this screen was
     // available. A distinct completion marker keeps those upgraders eligible.

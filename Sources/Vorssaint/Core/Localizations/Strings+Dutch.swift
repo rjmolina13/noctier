@@ -720,6 +720,7 @@ extension Strings {
         reviewHighlights: "Bekijk hoogtepunten opnieuw",
         viewOnGitHub: "Bekijk op GitHub",
         aboutForkPrefix: "Fork gebaseerd op",
+        aboutForkSummary: "Noctier is een local-first fork van Vorssaint met menubalkladebeheer, aanpasbare menubalkmonitors, Antigravity/Gemini AI-tracking en community-oplossingen.",
 
         obContinue: "Ga door",
         obBack: "Vorige",

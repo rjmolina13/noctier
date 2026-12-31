@@ -2569,21 +2569,21 @@ enum SwitcherModelFeatureTests {
                "update showcase intro starts unseen")
         suite.expect(registeredDefaults[DefaultsKey.updateShowcaseMediaOverride] as? String == "",
                "update showcase media override is empty by default")
-        suite.expect(SupportUpdateIntroInfo.releaseVersion == "3.4.7"
-               && SupportUpdateIntroInfo.seenVersion == "3.4.7-support",
-               "the support invitation has its own marker for the 3.4.7 stable release")
-        suite.expect(SupportUpdateIntroInfo.shouldShow(appVersion: "3.4.7", lastSeenVersion: "3.3.2")
-               && SupportUpdateIntroInfo.shouldShow(appVersion: "3.4.7", lastSeenVersion: nil),
+        suite.expect(SupportUpdateIntroInfo.releaseVersion == "4.0.0"
+               && SupportUpdateIntroInfo.seenVersion == "4.0.0-support",
+               "the support invitation has its own marker for the 4.0.0 stable release")
+        suite.expect(SupportUpdateIntroInfo.shouldShow(appVersion: "4.0.0", lastSeenVersion: "3.4.7")
+               && SupportUpdateIntroInfo.shouldShow(appVersion: "4.0.0", lastSeenVersion: nil),
                "support prompt shows once after updating to its pinned release")
-        suite.expect(SupportUpdateIntroInfo.shouldShow(appVersion: "3.4.7", lastSeenVersion: "3.4.6-support")
-               && SupportUpdateIntroInfo.shouldShow(appVersion: "3.4.10", lastSeenVersion: "3.4.6-support"),
+        suite.expect(SupportUpdateIntroInfo.shouldShow(appVersion: "4.0.0", lastSeenVersion: "3.4.7-support")
+               && SupportUpdateIntroInfo.shouldShow(appVersion: "4.0.10", lastSeenVersion: "3.4.7-support"),
                "people who completed the previous invitation receive the new one even if they skip its first patch")
-        suite.expect(!SupportUpdateIntroInfo.shouldShow(appVersion: "3.4.7", lastSeenVersion: SupportUpdateIntroInfo.seenVersion)
-               && !SupportUpdateIntroInfo.shouldShow(appVersion: "3.4.8", lastSeenVersion: SupportUpdateIntroInfo.seenVersion),
+        suite.expect(!SupportUpdateIntroInfo.shouldShow(appVersion: "4.0.0", lastSeenVersion: SupportUpdateIntroInfo.seenVersion)
+               && !SupportUpdateIntroInfo.shouldShow(appVersion: "4.0.1", lastSeenVersion: SupportUpdateIntroInfo.seenVersion),
                "support prompt stays hidden after it is seen, through later patches")
-        suite.expect(SupportUpdateIntroInfo.shouldShow(appVersion: "3.4.7", lastSeenVersion: "3.4.0"),
+        suite.expect(SupportUpdateIntroInfo.shouldShow(appVersion: "4.0.0", lastSeenVersion: "3.4.0"),
                "premature support markers from beta onboarding do not suppress the stable invitation")
-        suite.expect(["3.4.0", "3.4.1", "3.4.2", "3.4.3", "3.4.4", "3.4.5", "3.4.6", "3.4.7-beta.1", "3.4.7-rc.1", "3.5.0"].allSatisfy {
+        suite.expect(["3.4.0", "3.4.7", "3.4.8", "4.0.0-beta.1", "4.0.0-rc.1", "4.1.0"].allSatisfy {
                    !SupportUpdateIntroInfo.shouldShow(appVersion: $0, lastSeenVersion: nil)
                },
                "support prompt never leaks into another release or a beta")
@@ -2599,36 +2599,36 @@ enum SwitcherModelFeatureTests {
         // decision above is made consciously, never by omission.
         let releasePlist = NSDictionary(contentsOfFile: "Resources/Info.plist")
         let plistVersion = (releasePlist?["CFBundleShortVersionString"] as? String) ?? ""
-        suite.expect(plistVersion == "3.4.8",
+        suite.expect(plistVersion == "4.0.0-beta.1",
                "bumping the app version requires re-deciding the support prompt pin above")
         let plistBuild = (releasePlist?["CFBundleVersion"] as? String) ?? ""
-        suite.expect(plistBuild == "111",
+        suite.expect(plistBuild == "400",
                "every app version needs its own incremented bundle build")
-        suite.expect(UpdateHighlightsInfo.releaseVersion == "3.4.0",
+        suite.expect(UpdateHighlightsInfo.releaseVersion == "4.0.0",
                "the stable release has its own tour marker without changing the installed version")
-        for version in ["3.4.0-beta.1", "3.4.0-beta.2", "3.4.0-beta.2.1", "3.4.0-beta.3", "3.4.0-beta.4", "3.4.0-beta.5", "3.4.0-beta.6", "3.4.0-beta.7", "3.4.0-beta.10"] {
+        for version in ["4.0.0-beta.1", "4.0.0-beta.2", "4.0.0-beta.2.1", "4.0.0-beta.3", "4.0.0-beta.4", "4.0.0-beta.5", "4.0.0-beta.6", "4.0.0-beta.7", "4.0.0-beta.10"] {
             suite.expect(UpdateHighlightsInfo.shouldShow(appVersion: version, lastSeenVersion: nil)
-                   && UpdateHighlightsInfo.shouldShow(appVersion: version, lastSeenVersion: "3.3.3"),
+                   && UpdateHighlightsInfo.shouldShow(appVersion: version, lastSeenVersion: "3.4.7"),
                    "the notch tour introduces this beta cycle to new and returning users")
             suite.expect(!UpdateHighlightsInfo.shouldShow(appVersion: version, lastSeenVersion: UpdateHighlightsInfo.betaSeenVersion),
                    "the beta tour does not repeat after it has been seen")
             suite.expect(!SupportUpdateIntroInfo.shouldShow(appVersion: version, lastSeenVersion: nil),
                    "beta updates do not request the support introduction")
         }
-        suite.expect(UpdateHighlightsInfo.shouldShow(appVersion: "3.4.0", lastSeenVersion: nil)
-               && UpdateHighlightsInfo.shouldShow(appVersion: "3.4.0", lastSeenVersion: "3.3.2")
-               && !UpdateHighlightsInfo.shouldShow(appVersion: "3.4.0",
+        suite.expect(UpdateHighlightsInfo.shouldShow(appVersion: "4.0.0", lastSeenVersion: nil)
+               && UpdateHighlightsInfo.shouldShow(appVersion: "4.0.0", lastSeenVersion: "3.4.7")
+               && !UpdateHighlightsInfo.shouldShow(appVersion: "4.0.0",
                                                       lastSeenVersion: UpdateHighlightsInfo.releaseVersion),
                "the final release shows its tour once to upgraders")
-        suite.expect(UpdateHighlightsInfo.shouldShow(appVersion: "3.4.0",
+        suite.expect(UpdateHighlightsInfo.shouldShow(appVersion: "4.0.0",
                                                       lastSeenVersion: UpdateHighlightsInfo.betaSeenVersion),
                "beta tour viewers also see the final release tour")
-        for version in ["3.3.5", "3.5.0", "3.4.1-beta.1", "3.4.0-rc.1", "3.4.0-beta.0", "3.4.0-beta.no", "3.4.0-beta.2.no", "3.4.0-beta.2.1.1", "3.5.0-beta.1", "4.0.0"] {
+        for version in ["3.4.7", "4.1.0", "4.0.1-beta.1", "4.0.0-rc.1", "4.0.0-beta.0", "4.0.0-beta.no", "4.0.0-beta.2.no", "4.0.0-beta.2.1.1", "4.1.0-beta.1", "5.0.0"] {
             suite.expect(!UpdateHighlightsInfo.matchesRelease(version)
                    && !UpdateHighlightsInfo.shouldShow(appVersion: version, lastSeenVersion: nil),
                    "previewing from the current build and other release cycles cannot consume the future beta tour")
         }
-        for version in ["3.4.0", "3.4.1", "3.4.2", "3.4.3", "3.4.4", "3.4.5", "3.4.10", "3.4.99"] {
+        for version in ["4.0.0", "4.0.1", "4.0.2", "4.0.3", "4.0.4", "4.0.5", "4.0.10", "4.0.99"] {
             suite.expect(UpdateHighlightsInfo.shouldShow(appVersion: version, lastSeenVersion: nil)
                    && UpdateHighlightsInfo.shouldShow(appVersion: version, lastSeenVersion: UpdateHighlightsInfo.betaSeenVersion),
                    "direct hotfix upgraders still receive the stable tour")

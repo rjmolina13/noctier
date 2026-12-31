@@ -5,7 +5,7 @@
 #   brew install --cask noctier
 
 cask "noctier" do
-  version "3.4.8"
+  version "4.0.0-beta.1"
   sha256 :no_check # Replace with SHA-256 from SHA256SUMS on each tagged release
 
   url "https://github.com/rjmolina13/noctier/releases/download/v#{version}/Noctier-#{version}.dmg"

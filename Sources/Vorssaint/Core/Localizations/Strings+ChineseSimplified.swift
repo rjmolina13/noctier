@@ -722,6 +722,7 @@ extension Strings {
         reviewHighlights: "重看新功能导览",
         viewOnGitHub: "在 GitHub 上查看",
         aboutForkPrefix: "基于以下项目分支：",
+        aboutForkSummary: "Noctier 是基于 Vorssaint 的本地优先分支，新增菜单栏托盘管理、可自定义菜单栏监控、Antigravity/Gemini AI 追踪以及社区修复。",
 
         obContinue: "继续",
         obBack: "返回",

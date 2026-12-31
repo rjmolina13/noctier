@@ -1518,6 +1518,34 @@ enum UpdateFeatureTests {
         suite.expect(ReleaseNotes.rawNotes(for: "dev", changelog: unreleasedChangelog).contains("Feature pending release."),
                "rawNotes for dev falls back to the unreleased block")
 
+        let dividedChangelog = """
+        ## [4.0.0-beta.1] - 2026-12-31
+
+        ### Added
+        - Menu Bar Tray manager.
+
+        ### Differences from Vorssaint (v3.4.7)
+        - Local-first captures with zero remote servers.
+
+        ---
+
+        ## Upstream Vorssaint History (<= 3.4.7)
+
+        ## [3.4.7] - 2026-12-21
+
+        ### Fixed
+        - Upstream fix.
+        """
+        let betaNotes = ReleaseNotes.notes(for: "4.0.0-beta.1", changelog: dividedChangelog)
+        suite.expect(betaNotes.version == "4.0.0-beta.1"
+               && betaNotes.sections.map(\.title) == ["Added", "Differences from Vorssaint (v3.4.7)"]
+               && betaNotes.sections.last?.paragraphItems.isEmpty == true
+               && betaNotes.sections.last?.bulletItems == ["Local-first captures with zero remote servers."],
+               "release notes stop cleanly at horizontal rules and non-version H2 dividers")
+        let betaRaw = ReleaseNotes.rawNotes(for: "4.0.0-beta.1", changelog: dividedChangelog)
+        suite.expect(!betaRaw.contains("Upstream Vorssaint History") && !betaRaw.contains("---"),
+               "rawNotes stops before the upstream history divider")
+
         // MARK: App updates
 
         suite.expect(AppUpdatesSupport.compare("1.130.0", "1.129.0") == .orderedDescending

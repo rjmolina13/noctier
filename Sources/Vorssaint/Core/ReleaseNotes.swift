@@ -47,7 +47,8 @@ struct ReleaseNotes {
         guard let start = targetIndex else { return "" }
         var body: [String] = []
         for line in lines.dropFirst(start + 1) {
-            if line.hasPrefix("## [") { break }
+            let trimmedLine = line.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("## ") || trimmedLine == "---" { break }
             body.append(line)
         }
         return body.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -94,7 +95,8 @@ struct ReleaseNotes {
         }
 
         for rawLine in lines.dropFirst(start + 1) {
-            if rawLine.hasPrefix("## [") { break }
+            let trimmedBoundary = rawLine.trimmingCharacters(in: .whitespaces)
+            if rawLine.hasPrefix("## ") || trimmedBoundary == "---" { break }
             if rawLine.hasPrefix("### ") {
                 flushSection()
                 currentTitle = String(rawLine.dropFirst(4)).trimmingCharacters(in: .whitespaces)

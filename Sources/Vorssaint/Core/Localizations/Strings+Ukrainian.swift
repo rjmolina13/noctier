@@ -701,6 +701,7 @@ extension Strings {
         reviewHighlights: "Показати огляд новинок знову",
         viewOnGitHub: "Відкрити на GitHub",
         aboutForkPrefix: "Форк на основі",
+        aboutForkSummary: "Noctier є локальним форком Vorssaint із керуванням треєм смуги меню, налаштовуваними моніторами смуги меню, відстеженням ШІ Antigravity/Gemini та виправленнями спільноти.",
         obContinue: "Далі",
         obBack: "Назад",
         obSkipStep: "Пропустити крок",

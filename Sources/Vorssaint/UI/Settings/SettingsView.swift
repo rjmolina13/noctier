@@ -784,6 +784,12 @@ struct AboutSettings: View {
                 }
                 Link(l10n.s.viewOnGitHub, destination: AppInfo.repositoryURL)
             }
+            Text(l10n.s.aboutForkSummary)
+                .font(.system(size: 11.5))
+                .multilineTextAlignment(.center)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: 420)
             HStack(spacing: 4) {
                 Text(l10n.s.aboutForkPrefix)
                 Link("Vorssaint", destination: AppInfo.upstreamRepositoryURL)

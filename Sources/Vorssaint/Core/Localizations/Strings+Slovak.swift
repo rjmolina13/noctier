@@ -722,6 +722,7 @@ extension Strings {
         reviewHighlights: "Znova zobraziť novinky",
         viewOnGitHub: "Zobraziť na GitHube",
         aboutForkPrefix: "Fork založený na",
+        aboutForkSummary: "Noctier je lokálne orientovaný fork Vorssaintu pridávajúci správu lišty ponúk, prispôsobiteľné monitory v lište ponúk, sledovanie AI Antigravity/Gemini a opravy komunity.",
 
         obContinue: "Pokračovať",
         obBack: "Späť",

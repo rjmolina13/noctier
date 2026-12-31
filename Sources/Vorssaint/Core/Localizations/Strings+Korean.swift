@@ -723,6 +723,7 @@ extension Strings {
         reviewHighlights: "업데이트 둘러보기 다시 보기",
         viewOnGitHub: "GitHub에서 보기",
         aboutForkPrefix: "원본 포크:",
+        aboutForkSummary: "Noctier는 메뉴 막대 트레이 관리, 사용자 지정 메뉴 막대 모니터, Antigravity/Gemini AI 추적 및 커뮤니티 수정 사항을 추가한 Vorssaint의 로컬 우선 포크입니다.",
 
         obContinue: "계속",
         obBack: "뒤로",

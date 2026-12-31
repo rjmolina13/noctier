@@ -919,6 +919,7 @@ struct Strings {
     let reviewHighlights: String
     let viewOnGitHub: String
     let aboutForkPrefix: String
+    let aboutForkSummary: String
 
     // MARK: Onboarding
     let obContinue: String
@@ -2097,6 +2098,7 @@ extension Strings {
         reviewHighlights: "Rever novidades",
         viewOnGitHub: "Ver no GitHub",
         aboutForkPrefix: "Fork baseado em",
+        aboutForkSummary: "Noctier é um fork local-first do Vorssaint que adiciona gerenciamento de ícones da barra de menus, monitores personalizáveis na barra de menus, rastreamento de IA Antigravity/Gemini e correções da comunidade.",
 
         obContinue: "Continuar",
         obBack: "Voltar",
@@ -3259,6 +3261,7 @@ extension Strings {
         reviewHighlights: "Review highlights",
         viewOnGitHub: "View on GitHub",
         aboutForkPrefix: "Fork based on",
+        aboutForkSummary: "Noctier is a local-first fork of Vorssaint adding Menu Bar Tray management, customizable menu bar monitors, Antigravity/Gemini AI tracking, and community fixes.",
 
         obContinue: "Continue",
         obBack: "Back",

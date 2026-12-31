@@ -23,9 +23,9 @@
 <h3 align="center">Noctier</h3>
 
   <p align="center">
-    A free, local-first modular macOS menu bar toolkit for Apple Silicon.
+    Noctier is a local-first fork of Vorssaint adding Menu Bar Tray management, customizable menu bar monitors, Antigravity/Gemini AI tracking, and community fixes.
     <br />
-    One menu bar icon doing the job of a dozen Mac utilities. Install only what you use.
+    One Apple Silicon menu bar icon doing the job of a dozen Mac utilities. Install only what you use.
     <br />
     <a href="https://github.com/rjmolina13/noctier/tree/main/docs"><strong>Explore the docs »</strong></a>
     <br />
@@ -87,8 +87,17 @@ Every module is optional: uninstalled features stop loading entirely and disappe
 ### Fork Disclaimer
 
 > [!NOTE]
-> **Noctier** is an independent fork based on [**Vorssaint (`vorssaint/vorssaint-utils`)**](https://github.com/vorssaint/vorssaint-utils).
-> This project retains the original **GPL-3.0-or-later** license by the original author (Vorssaint) while using its own application name, icon, bundle identifier (`com.noctier.app`), signing identity, and local-first architecture in compliance with [TRADEMARKS.md](TRADEMARKS.md). Noctier is not endorsed by or affiliated with Vorssaint.
+> **Noctier** is a local-first fork of [**Vorssaint (`vorssaint/vorssaint-utils`)**](https://github.com/vorssaint/vorssaint-utils) adding Menu Bar Tray management, customizable menu bar monitors, Antigravity/Gemini AI tracking, and community fixes.
+> This project retains the original **GPL-3.0-or-later** license by the original author (Vorssaint) while using its own application name, icon, version series (`v4.0.0+`), bundle identifier (`com.noctier.app`), signing identity, and local-first architecture in compliance with [TRADEMARKS.md](TRADEMARKS.md). Noctier is not endorsed by or affiliated with Vorssaint.
+
+#### What's Different from Vorssaint (`v3.4.7`)
+
+* **Menu Bar Tray Manager**: 3-tier `Always Shown / Hidden / Always Hidden` organization, permanent bounded spacers on macOS 27 that keep all stock macOS icons intact, Floating Ice Bar, Quick Search, Automation Rules, Appearance Overlay, Screen Corners, multi-icon per-app support, and universal system menu bar spacing.
+* **Customizable Menu Bar Monitor**: Separate metric items, per-element spacing, dynamic width sizing, independent Label and Value fonts/styles/sizes, vertical Y-axis offset alignment, hide-app-icon toggle, and signed Power charging vs discharging readouts.
+* **Antigravity & Gemini CLI AI Tracking**: Live Dynamic Island agent tracking, quota monitoring, and a local Coucou-style hook server alongside Claude, Codex, Cursor, OpenCode, and Copilot.
+* **100% Local-First Privacy**: Removed all remote screenshot/recording upload and third-party feedback servers; captures save locally under `~/Pictures/Noctier/` and bug reports open pre-filled GitHub Issues on `rjmolina13/noctier`.
+* **Independent Versioning & Releases**: Versioned from `v4.0.0-beta.1` (build `400`) under `com.noctier.app` with self-signed CI builds, `SHA256SUMS` verification, and a starter Homebrew Cask (`Casks/noctier.rb`).
+* **Audited Upstream PR Fixes**: Community fixes integrated ahead of upstream across Audio Mixer, Mic Mute, Menu Panel, Display Brightness, Fan Control, and Dynamic Island.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 

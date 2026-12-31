@@ -6,21 +6,34 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-## [3.4.8] - 2026-12-31
+## [4.0.0-beta.1] - 2026-12-31
 
 ### Summary
-Initial public release of Noctier, an independent GPL-3.0-or-later fork of Vorssaint with Menu Bar Tray management, Antigravity quota tracking, local-first captures, and GitHub Issue feedback reporting.
+Initial beta release of Noctier, a local-first GPL-3.0-or-later fork of Vorssaint (forked from Vorssaint v3.4.7 at commit 21781eed). Noctier starts at v4.0.0 (build 400) to keep a clean version and build namespace separate from upstream Vorssaint while adding Menu Bar Tray management, customizable menu bar monitors, Antigravity and Gemini CLI AI tracking, local-first captures, and integrated community PR fixes.
 
 ### Added
-- Menu Bar Tray manager to organize, hide, and reveal macOS menu bar status items directly from Noctier.
-- Antigravity usage and quota tracking alongside Claude, Codex, and Gemini monitors in Dynamic Island and Agent Usage settings.
-- Local-first screenshot and screen recording saves under `~/Pictures/Noctier/Captures/` with Finder reveal and zero third-party uploads.
-- In-app GitHub Issue feedback workflow that captures a local screenshot or screen recording into `~/Pictures/Noctier/Issues/`, displays the local file path, and opens a pre-filled issue template on `rjmolina13/noctier`.
-- Reusable self-signed CI release pipeline with `SHA256SUMS` verification and a starter Homebrew Cask template (`Casks/noctier.rb`).
+- Menu Bar Tray manager with 3-tier layout (Always Shown, Hidden, Always Hidden), permanent bounded spacers on macOS 27 that keep all stock macOS icons intact, Floating Ice Bar with optional monochrome and live thumbnails, Quick Search panel, Automation Rules, Appearance Overlay, Screen Corners, multi-icon per-app detection, one-line horizontal scrollable layout strip, and universal system menu bar icon spacing.
+- Antigravity and Gemini CLI AI agent tracking in Dynamic Island and Agent Usage settings, including a local Coucou-style hook server, live session state, quota tracking, and live diff cards alongside Claude, Codex, Cursor, OpenCode, and Copilot.
+- Customizable Menu Bar Monitor controls: separate metric items, per-element spacing, dynamic width sizing, independent Label and Value font family, style, size, and label spacing, vertical Y-axis offset alignment (auto or custom), hide-app-icon toggle while metrics are visible, and signed Power charging vs discharging readouts (for example `100W` vs `-42W`).
+- Local-first screenshot and screen recording storage under `~/Pictures/Noctier/Captures/` with Finder reveal and path copy, replacing remote uploads.
+- In-app GitHub Issue feedback flow that captures screenshots or recordings locally under `~/Pictures/Noctier/Issues/`, displays the local file path, reveals it in Finder, and opens a pre-filled issue template on `rjmolina13/noctier`.
+- Self-signed CI release workflow with `SHA256SUMS` verification, strict `codesign` leaf verification in the in-app updater, and a starter Homebrew Cask template (`Casks/noctier.rb`).
 
-### Changed
-- Rebranded the application, bundle identifier (`com.noctier.app`), and artwork to Noctier with the flat Horizon Eclipse icon while migrating existing user settings from `com.vorssaint.utils`.
-- Added hyperlinked Vorssaint fork and GPL-3.0-or-later attribution in Settings → About and `README.md`.
+### Differences from Vorssaint (v3.4.7)
+- Independent identity and namespace: Noctier app name, flat Horizon Eclipse icon, `com.noctier.app` bundle identifier (with automatic settings migration from `com.vorssaint.utils`), and `rjmolina13/noctier` repository.
+- Zero remote servers: removed all remote screenshot upload, recording upload, and third-party feedback server endpoints (`screenshots.vorssaint.com`); captures and diagnostics remain on your Mac.
+- Separate versioning: starts at `4.0.0-beta.1` (build `400`) instead of `3.4.8` so Noctier updates never collide with upstream Vorssaint `3.4.x` releases.
+- Includes audited upstream PR fixes integrated ahead of Vorssaint v3.4.7 across Audio Mixer, Mic Mute, Menu Panel, Media/OCR/Finder, Display Brightness, Fan Control, and Notch Agent Strip.
+- Adds hyperlinked Vorssaint fork attribution and GPL-3.0-or-later license links in Settings → About and `README.md`.
+
+### Fixed
+- Preserves all stock macOS 27 menu bar system icons (including Fast User Switching, Now Playing, and Screenshot Toolbar) while hiding items by using permanent bounded spacers instead of Apple's Exam/Assessment Mode API.
+- Filters full-width `AXMenuBar` containers and anonymous `AXWindow` nodes during menu bar discovery, recognizes Screenshot Toolbar cleanly, and keeps off-screen hidden items visible in Menu Bar Layout and Floating Ice Bar.
+- Resolves audited open-PR edge cases across audio mixing, mic mute recovery, display brightness, fan control, and Dynamic Island agent monitoring.
+
+---
+
+## Upstream Vorssaint History (<= 3.4.7)
 
 ## [3.4.7] - 2026-12-21
 

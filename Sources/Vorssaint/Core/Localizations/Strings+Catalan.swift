@@ -764,6 +764,7 @@ extension Strings {
         reviewHighlights: "Torna a veure les novetats",
         viewOnGitHub: "Mostra al GitHub",
         aboutForkPrefix: "Bifurcació basada en",
+        aboutForkSummary: "Noctier és una bifurcació local-first de Vorssaint que afegeix gestió de la safata de la barra de menús, monitors personalitzables a la barra de menús, seguiment d’IA d’Antigravity/Gemini i correccions de la comunitat.",
         obContinue: "Continua",
         obBack: "Enrere",
         obSkipStep: "Omet aquest pas",

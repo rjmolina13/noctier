@@ -722,6 +722,7 @@ extension Strings {
         reviewHighlights: "新機能ツアーを見直す",
         viewOnGitHub: "GitHub で見る",
         aboutForkPrefix: "フォーク元:",
+        aboutForkSummary: "Noctier は Vorssaint をベースにしたローカル優先フォークで、メニューバートレイ管理、カスタマイズ可能なメニューバーモニター、Antigravity/Gemini AI 追跡、コミュニティ修正を追加しています。",
 
         obContinue: "続ける",
         obBack: "戻る",

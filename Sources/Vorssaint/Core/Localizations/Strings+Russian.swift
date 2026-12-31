@@ -723,6 +723,7 @@ extension Strings {
         reviewHighlights: "Повторно показать обзор новинок",
         viewOnGitHub: "Открыть на GitHub",
         aboutForkPrefix: "Форк на основе",
+        aboutForkSummary: "Noctier, локальный форк Vorssaint с управлением лотком строки меню, настраиваемыми мониторами строки меню, отслеживанием ИИ Antigravity/Gemini и исправлениями сообщества.",
 
         obContinue: "Далее",
         obBack: "Назад",

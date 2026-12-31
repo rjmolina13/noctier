@@ -722,6 +722,7 @@ extension Strings {
         reviewHighlights: "Neuerungen ansehen",
         viewOnGitHub: "Auf GitHub ansehen",
         aboutForkPrefix: "Fork basierend auf",
+        aboutForkSummary: "Noctier ist ein Local-First-Fork von Vorssaint mit Menüleisten-Tray-Verwaltung, anpassbaren Menüleisten-Monitoren, Antigravity/Gemini-KI-Tracking und Community-Korrekturen.",
 
         obContinue: "Fortfahren",
         obBack: "Zurück",
