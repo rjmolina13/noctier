@@ -1,8 +1,1 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
-  <title>Noctier Logo</title>
-  <g fill="#0E1014">
-    <path d="M 37.76 241.92 A 218.24 218.24 0 0 1 474.24 241.92 Z"/>
-    <path d="M 44.80 273.60 A 218.24 218.24 0 0 0 467.20 273.60 A 234.08 188.32 0 0 1 44.80 273.60 Z"/>
-  </g>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512"><title>Noctier Logo</title><g fill="#0E1014"><path d="M 37.76 241.92 A 218.24 218.24 0 0 1 474.24 241.92 Z"/><path d="M 44.80 273.60 A 218.24 218.24 0 0 0 467.20 273.60 A 234.08 188.32 0 0 1 44.80 273.60 Z"/></g></svg>
