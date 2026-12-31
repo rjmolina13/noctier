@@ -323,6 +323,9 @@ enum ScrollWheelSupport {
             event.setIntegerValueField(.scrollWheelEventDeltaAxis2,
                                        value: Int64(Int16(clamping: horizontal.line * horizontalFactor)))
         }
+        let movesSideways = horizontal.hasMovement
+            && (!vertical.hasMovement || abs(horizontal.fixedPoint) > abs(vertical.fixedPoint))
+        if movesSideways ? plan.horizontal : plan.vertical { toggleDirectionInverted(event) }
         // A slow discrete notch can carry one line but just one point. Multiplying
         // that line alone would replace its precise distance with a full line's pixels.
         let preservePrecision = speedMultiplier != 1 || isContinuous || redirected
@@ -338,6 +341,19 @@ enum ScrollWheelSupport {
             event.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2,
                                       value: horizontal.fixedPoint * Double(horizontalFactor))
         }
+    }
+
+    /// What `NSEvent.isDirectionInvertedFromDevice` reads. CoreGraphics has no
+    /// public name for it.
+    static let directionInvertedField = CGEventField(rawValue: 137)!
+
+    /// macOS marks an event whose deltas run against the device, and level
+    /// controls use the mark to follow the wheel itself. A flip that leaves it
+    /// alone makes them undo a direction the event no longer has. There is one
+    /// mark for both axes, so callers go by the axis that moves the most.
+    static func toggleDirectionInverted(_ event: CGEvent) {
+        let inverted = event.getIntegerValueField(directionInvertedField) != 0
+        event.setIntegerValueField(directionInvertedField, value: inverted ? 0 : 1)
     }
 
     /// The list is front to back in Quartz coordinates. Do not restrict layers:
@@ -563,6 +579,49 @@ struct ScrollSpeedPreferences {
 }
 
 // MARK: - HID stage
+
+/// The wheel events the HID stage transformed for an open Dock stack grid.
+/// They must pass the annotated taps untouched, while the session taps before
+/// them still see `horizontalRedirectTag` or whatever marker the transform
+/// left in the event. Keyed by the same normalized timestamp the HID ledger
+/// uses, since the stages may report the same clock in different units.
+///
+/// Guarded because the annotated smooth-scroll tap runs on the main relay
+/// while the HID processor sits on the pointer thread.
+final class DockGridWheelLedger {
+    static let shared = DockGridWheelLedger()
+    static let capacity = 64
+    static let tolerance: UInt64 = 1_000
+
+    private let lock = NSLock()
+    private var timestamps = [UInt64](repeating: 0, count: capacity)
+    private var next = 0
+
+    func record(_ event: CGEvent) {
+        let timestamp = EventTimestamp.nanoseconds(of: event)
+        lock.withLock {
+            timestamps[next] = timestamp
+            next = (next + 1) % Self.capacity
+        }
+    }
+
+    func contains(_ event: CGEvent) -> Bool {
+        let timestamp = EventTimestamp.nanoseconds(of: event)
+        return lock.withLock {
+            timestamps.contains { noted in
+                noted != 0 && (noted >= timestamp ? noted - timestamp : timestamp - noted) <= Self.tolerance
+            }
+        }
+    }
+
+    /// Test support only.
+    func reset() {
+        lock.withLock {
+            timestamps = [UInt64](repeating: 0, count: Self.capacity)
+            next = 0
+        }
+    }
+}
 
 /// The wheel events that came in at the HID stage, told apart from those
 /// posted further down the event path.

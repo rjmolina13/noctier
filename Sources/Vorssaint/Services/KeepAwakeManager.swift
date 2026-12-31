@@ -84,6 +84,7 @@ final class KeepAwakeManager: ObservableObject {
     private var screenLockObservers: [NSObjectProtocol] = []
     private var powerSourceRunLoopSource: CFRunLoopSource?
     private var runningAppsObservation: NSKeyValueObservation?
+    private var agentsObserver: AnyCancellable?
     private var automationEvaluationWorkItem: DispatchWorkItem?
     private var powerDisconnectGrace = KeepAwakePowerDisconnectGrace()
     private var powerDisconnectEvaluation: (deadline: ContinuousClock.Instant, task: Task<Void, Never>)?
@@ -144,10 +145,20 @@ final class KeepAwakeManager: ObservableObject {
         let generation = clamshellOperationGeneration
         DispatchQueue.global(qos: .utility).async {
             let configured = Sudoers.isConfigured()
+            let sleepDisabled = Sudoers.sleepDisabled()
             DispatchQueue.main.async {
                 guard !self.isTerminating, !self.clamshellRestorePending,
                       self.clamshellOperationGeneration == generation else { return }
                 self.passwordlessClamshell = configured
+                // The system can reset SleepDisabled while a session runs: a
+                // panel open shows the real state and re-arms the preference
+                // instead of claiming sleep is disabled.
+                if self.clamshellActive, sleepDisabled == false {
+                    self.clamshellActive = false
+                    if self.clamshellPreferred, self.isActive, !self.sessionPausedForScreenLock {
+                        self.enableClamshell()
+                    }
+                }
             }
         }
     }
@@ -423,11 +434,31 @@ final class KeepAwakeManager: ObservableObject {
         let observeRunningApps = available
             && UserDefaults.standard.bool(forKey: DefaultsKey.keepAwakeRunningApps)
             && !runningAppBundleIDs.isEmpty
+        let observeAgents = available
+            && AppFeature.notchAgents.isAvailable
+            && UserDefaults.standard.bool(forKey: DefaultsKey.keepAwakeWaitForAgents)
 
         setScreenMonitoringEnabled(observeScreens)
         setPowerMonitoringEnabled(observePower)
         setRunningAppsMonitoringEnabled(observeRunningApps)
+        setAgentsMonitoringEnabled(observeAgents)
         evaluateAutomation()
+    }
+
+    private func setAgentsMonitoringEnabled(_ enabled: Bool) {
+        if enabled {
+            guard agentsObserver == nil else { return }
+            agentsObserver = AgentUsageService.shared.$snapshot
+                .map { !$0.live.isEmpty }
+                .removeDuplicates()
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] _ in
+                    self?.scheduleAutomationEvaluation(after: 0.1)
+                }
+        } else {
+            agentsObserver?.cancel()
+            agentsObserver = nil
+        }
     }
 
     private func syncScreenLockMonitoring() {
@@ -554,6 +585,7 @@ final class KeepAwakeManager: ObservableObject {
         setScreenMonitoringEnabled(false)
         setPowerMonitoringEnabled(false)
         setRunningAppsMonitoringEnabled(false)
+        setAgentsMonitoringEnabled(false)
         let center = DistributedNotificationCenter.default()
         for observer in screenLockObservers { center.removeObserver(observer) }
         screenLockObservers.removeAll()
@@ -698,7 +730,9 @@ final class KeepAwakeManager: ObservableObject {
             externalDisplayEnabled: UserDefaults.standard.bool(forKey: DefaultsKey.keepAwakeExternalDisplay),
             powerEnabled: UserDefaults.standard.bool(forKey: DefaultsKey.keepAwakeConnectedToPower),
             runningAppsEnabled: UserDefaults.standard.bool(forKey: DefaultsKey.keepAwakeRunningApps),
-            hasSelectedApps: !runningAppBundleIDs.isEmpty
+            hasSelectedApps: !runningAppBundleIDs.isEmpty,
+            aiAgentsRunningEnabled: AppFeature.notchAgents.isAvailable
+                && UserDefaults.standard.bool(forKey: DefaultsKey.keepAwakeWaitForAgents)
         )
     }
 
@@ -753,13 +787,21 @@ final class KeepAwakeManager: ObservableObject {
             selectedAppsRunning = false
         }
 
+        let aiAgentsRunningEnabled = enabled.contains(.aiAgentsRunning)
+        let aiAgentsRunning = KeepAwakeAutomationSupport.shouldHoldForActiveAgents(
+            waitForAgentsEnabled: aiAgentsRunningEnabled,
+            liveAgentCount: AgentUsageService.shared.snapshot.live.count
+        )
+
         return KeepAwakeAutomationSupport.matchingConditions(
             externalDisplayEnabled: externalDisplayEnabled,
             externalDisplayConnected: externalDisplayConnected,
             powerEnabled: powerEnabled,
             connectedToPower: lastExternalPowerConnected,
             runningAppsEnabled: runningAppsEnabled,
-            selectedAppsRunning: selectedAppsRunning
+            selectedAppsRunning: selectedAppsRunning,
+            aiAgentsRunningEnabled: aiAgentsRunningEnabled,
+            aiAgentsRunning: aiAgentsRunning
         )
     }
 
@@ -1037,18 +1079,27 @@ final class KeepAwakeManager: ObservableObject {
     /// out (#1729). Request the sleep that closing the lid would have caused.
     /// `pmset` returns before powerd has handed the cleared flag to the
     /// kernel, which refuses sleep until it has, so a refusal is retried.
+    /// The facts the lid gate reads lag the same way: right after an unplug
+    /// the lid policy, power source or display list can still describe the
+    /// session that just ended (#4370), so a closed lid the gate refuses is
+    /// rechecked too. Quit does not wait for those facts to settle.
     private func sleepIfLidAlreadyClosed(attemptsLeft: Int = 10, synchronous: Bool = false,
                                           generation: Int? = nil) {
         let generation = generation ?? lidSleepGeneration
         guard generation == lidSleepGeneration else { return }
         lidSleepAttemptsRemaining = 0
         guard !isActive || sessionPausedForScreenLock, !clamshellActive else { return }
-        guard BrightnessService.lidClosed() == true, Self.lidSleepIsAllowed() else { return }
-        let rootDomain = IOPMFindPowerManagement(kIOMainPortDefault)
-        guard rootDomain != 0 else { return }
-        let result = IOPMSleepSystem(rootDomain)
-        IOServiceClose(rootDomain)
-        guard result != kIOReturnSuccess, attemptsLeft > 1 else { return }
+        guard BrightnessService.lidClosed() == true else { return }
+        if Self.lidSleepIsAllowed() {
+            let rootDomain = IOPMFindPowerManagement(kIOMainPortDefault)
+            guard rootDomain != 0 else { return }
+            let result = IOPMSleepSystem(rootDomain)
+            IOServiceClose(rootDomain)
+            guard result != kIOReturnSuccess else { return }
+        } else if synchronous {
+            return
+        }
+        guard attemptsLeft > 1 else { return }
         if synchronous {
             // The existing bounded retry must finish before quit returns.
             // Re-read the lid and external protections after every refusal.

@@ -31,13 +31,47 @@ enum NotchAudioLevelTests {
         var scaled: [Double] = []
         for _ in 0..<12 { scaled = quiet.next([0.1, 0.2, 0.3, 0.3, 0.2, 0.1, 0.05]) }
         expect(scaled.max().map { $0 > 0.8 } == true, "a quiet source still fills the meter")
+        // Music loses level per bin as it rises in pitch, about as pink noise
+        // does. Every band should still read about the same.
+        let pink = (0..<512).map { $0 == 0 ? Float(0) : 0.01 / Float($0).squareRoot() }
+        let pinkLevels = NotchAudioLevelSupport.bandLevels(magnitudes: pink, bands: bands)
+        expect((pinkLevels.max() ?? 0) - (pinkLevels.min() ?? 0) < 0.1 && pinkLevels.allSatisfy { $0 > 0 },
+               "music's natural slope lights the treble bars as much as the bass")
+        expect(NotchAudioLevelSupport.holdBack(outputLatency: 0.002) == 0
+               && abs(NotchAudioLevelSupport.holdBack(outputLatency: 0.16) + NotchAudioLevelSupport.displayLead - 0.16) < 0.0001
+               && NotchAudioLevelSupport.holdBack(outputLatency: .nan) == 0,
+               "the bars wait for wireless headphones and never for a speaker that plays at once")
+        var mixed = NotchAudioLevelSupport.Smoother()
+        var heard: [[Double]] = []
+        for frame in 0..<120 {
+            let beat = (frame / 5).isMultiple(of: 2)
+            heard.append(mixed.next([beat ? 0.8 : 0.75, 0, 0, 0.15, 0, 0, beat ? 0.65 : 0.45]))
+        }
+        let settled = heard.dropFirst(60)
+        let treble = settled.map { $0[6] }
+        expect((treble.max() ?? 0) - (treble.min() ?? 0) > 0.2,
+               "a treble beat under a loud bass still moves its bar")
+        expect(settled.allSatisfy { $0[3] < 0.2 },
+               "a band with only faint noise stays low beside loud music")
+        // Heavily mastered music stays near its loudest in every band and
+        // only wavers a little. The bars should still move rather than wall up.
+        var mastered = NotchAudioLevelSupport.Smoother()
+        var loud: [[Double]] = []
+        for frame in 0..<240 {
+            // A change every eighth of a second, about a fast song's pace.
+            let level = (frame / 8).isMultiple(of: 2) ? 0.72 : 0.68
+            loud.append(mastered.next(Array(repeating: level, count: 7)))
+        }
+        let held = loud.dropFirst(120).map { $0[3] }
+        expect(held.reduce(0, +) / Double(held.count) < 0.7 && (held.max() ?? 0) - (held.min() ?? 0) > 0.2,
+               "loud, dense music moves the bars instead of holding them near the top")
         expect(NotchAudioLevelSupport.barIndex(0, of: 3, bands: 7) == 1 && NotchAudioLevelSupport.barIndex(1, of: 3, bands: 7) == 3
                && NotchAudioLevelSupport.barIndex(2, of: 3, bands: 7) == 5 && NotchAudioLevelSupport.barIndex(6, of: 7, bands: 7) == 6,
                "fewer bars sample the bands evenly")
         expect(!NotchAudioLevelSupport.fallsBack(heard: false, elapsed: 1) && !NotchAudioLevelSupport.fallsBack(heard: true, elapsed: 10)
                && NotchAudioLevelSupport.fallsBack(heard: false, elapsed: NotchAudioLevelSupport.silenceGrace),
                "a tap that only ever delivers silence hands the bars back to their synthetic motion")
-        let domain = "com.vorssaint.tests.audio-levels"
+        let domain = "com.noctier.tests.audio-levels"
         let defaults = UserDefaults(suiteName: domain)!
         defaults.removePersistentDomain(forName: domain)
         defer { defaults.removePersistentDomain(forName: domain) }
@@ -49,6 +83,64 @@ enum NotchAudioLevelTests {
         tapChangeContracts(expect: expect)
         NotchAudioLevelLifecycleContract.run(expect: expect)
         NotchAudioRingContract.run(expect: expect)
+        silenceWatch(expect: expect)
+    }
+
+    /// A player can keep reporting that it plays after its sound is gone. The
+    /// clock ticks like the analysis does, and the capture counts callbacks
+    /// for as long as it runs.
+    private static func silenceWatch(expect: (Bool, String) -> Void) {
+        struct Player {
+            var watch = NotchAudioLevelSupport.SilenceWatch()
+            var now = 0.0
+            var callbacks: UInt64 = 0
+            var capturing = true
+            /// Silence streamed by the player wakes a waiting capture at once.
+            var streamsSilence = false
+            var rests = 0
+            var gaveUp = false
+
+            mutating func play(_ seconds: Double, sound: Bool) {
+                let end = now + seconds
+                if sound { capturing = true }
+                while now < end, !gaveUp {
+                    now += 0.1
+                    if capturing { callbacks += 9 }
+                    switch watch.step(hasSound: sound, callbacks: callbacks, now: now) {
+                    case .rest:
+                        rests += 1
+                        callbacks += 1
+                        capturing = streamsSilence
+                    case .giveUp:
+                        gaveUp = true
+                        capturing = false
+                    case .listen, .resting:
+                        break
+                    }
+                }
+            }
+        }
+
+        var moved = Player()
+        moved.play(60, sound: true)
+        moved.play(10, sound: false)
+        moved.play(10, sound: true)
+        expect(moved.rests == 0 && moved.capturing, "a quiet passage or a gap between tracks keeps the bars listening")
+        moved.play(600, sound: false)
+        expect(moved.rests == 1 && !moved.capturing && !moved.gaveUp,
+               "a player that still says it plays but went silent stops being captured")
+        moved.play(5, sound: true)
+        expect(moved.watch.step(hasSound: true, callbacks: moved.callbacks, now: moved.now) == .listen,
+               "its sound coming back is read again without a new play")
+        moved.play(600, sound: false)
+        expect(moved.rests == 2 && !moved.capturing && !moved.gaveUp, "and a later silence is let go the same way")
+
+        var streaming = Player()
+        streaming.streamsSilence = true
+        streaming.play(5, sound: true)
+        streaming.play(60, sound: false)
+        expect(streaming.gaveUp && streaming.rests == 1,
+               "a player streaming silence is given up instead of being stopped and started over and over")
     }
 
     /// What the player's audio processes moving asks of the tap. A browser
@@ -109,6 +201,7 @@ enum NotchAudioRingContract {
                                    mData: buffer.baseAddress))
         }
         expect(!ring.hasHeard(gain: 1), "quiet uncorrected samples stay below the sound threshold")
+        expect(ring.takeSound(gain: 4) && !ring.takeSound(gain: 4), "each sound is reported once, at the corrected level")
         expect(ring.hasHeard(gain: 4), "corrected quiet samples prove the tap has sound")
         let heardAfterDrop = ring.hasHeard(gain: 1)
         expect(heardAfterDrop, "a correction drop cannot undo sound the ring already heard")
@@ -121,8 +214,25 @@ enum NotchAudioRingContract {
                                    mData: buffer.baseAddress))
         }
         expect(ring.hasHeard(gain: 1), "later silence does not revoke the ring's proof of sound")
+        expect(!ring.takeSound(gain: 4), "silence after a sound is still told apart from it")
         expect(!NotchAudioRing(capacity: 2).hasHeard(gain: 4),
                "a new ring still has to prove its own sound")
+        let held = NotchAudioRing(capacity: 6)
+        var output = [Float](repeating: 0, count: 2)
+        for value in 1...8 {
+            var mono: [Float] = [Float(value)]
+            mono.withUnsafeMutableBufferPointer { buffer in
+                held.write(AudioBuffer(mNumberChannels: 1, mDataByteSize: UInt32(MemoryLayout<Float>.size),
+                                       mData: buffer.baseAddress))
+            }
+            if value == 4 {
+                expect(!held.latest(into: &output, heldBack: 3), "a wait longer than what has arrived shows nothing yet")
+            }
+        }
+        expect(held.latest(into: &output) && output == [7, 8], "without a wait the newest samples are read")
+        expect(held.latest(into: &output, heldBack: 4) && output == [3, 4],
+               "a late output is matched by reading that much further back")
+        expect(!held.latest(into: &output, heldBack: 5), "a wait the ring cannot hold is refused")
     }
 }
 

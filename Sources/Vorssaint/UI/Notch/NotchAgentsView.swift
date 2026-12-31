@@ -8,6 +8,7 @@ struct NotchAgentsView: View {
     let size: CGSize
     @ObservedObject private var usage = AgentUsageService.shared
     @ObservedObject private var accounts = CodexProfileLimitsService.shared
+    @ObservedObject private var hooks = AntigravityHookServer.shared
     @ObservedObject private var l10n = L10n.shared
     @Environment(\.notchSettingsPreview) private var preview
     @AppStorage(DefaultsKey.notchAgentsPeriod) private var period = AgentPeriod.today.rawValue
@@ -19,6 +20,8 @@ struct NotchAgentsView: View {
     @AppStorage(DefaultsKey.notchAgentsOpenCode) private var opencode = true
     @AppStorage(DefaultsKey.notchAgentsCopilot) private var copilot = true
     @AppStorage(DefaultsKey.notchAgentsCursor) private var cursor = true
+    @AppStorage(DefaultsKey.notchAgentsAntigravity) private var antigravity = true
+    @AppStorage(DefaultsKey.notchAgentsGemini) private var gemini = true
 
     private var text: NotchAgentStrings { FeatureStrings.notchAgents(l10n.language) }
     private var chosenPeriod: AgentPeriod { AgentPeriod(rawValue: period) ?? .today }
@@ -33,7 +36,7 @@ struct NotchAgentsView: View {
     /// Only agents that left something on this Mac, or whose accounts were
     /// added, get cards.
     private var providers: [AgentProvider] {
-        _ = (claude, codex, opencode, copilot, cursor)
+        _ = (claude, codex, opencode, copilot, cursor, antigravity, gemini)
         return NotchAgentSupport.pageProviders(snapshot: usage.snapshot, hasCodexAccounts: !codexAccounts.isEmpty,
                                                hasClaudeAccount: !usage.claudeProfile.isDefault)
     }
@@ -100,6 +103,24 @@ struct NotchAgentsView: View {
 
     private func grid(_ rows: [[NotchAgentTile]], now: Date) -> some View {
         VStack(spacing: NotchAgentSupport.spacing) {
+            if let approval = hooks.pendingApprovals.first {
+                NotchAgentApprovalCard(
+                    approval: approval,
+                    pendingCount: hooks.pendingApprovals.count,
+                    onDecision: { hooks.respond(approvalID: approval.id, decision: $0) },
+                    onDismiss: { hooks.dismissApproval(id: approval.id) }
+                )
+            }
+            if let question = hooks.pendingQuestion {
+                NotchAgentQuestionBanner(question: question) {
+                    hooks.dismissQuestion()
+                }
+            }
+            if !hooks.recentDiffs.isEmpty {
+                NotchAgentLiveDiffCard(items: hooks.recentDiffs) {
+                    hooks.clearRecentDiffs()
+                }
+            }
             ForEach(rows, id: \.first?.id) { row in
                 HStack(spacing: NotchAgentSupport.spacing) {
                     ForEach(row) { tile in card(tile, now: now) }
@@ -119,7 +140,10 @@ struct NotchAgentsView: View {
                 NotchAgentLimitsCard(provider: provider, snapshot: snapshot, now: now,
                                      display: NotchAgentLimitDisplay(rawValue: display) ?? .remaining, text: text,
                                      account: account(tile, now: now),
-                                     accountName: provider == .claude ? claudeAccountName : nil)
+                                     accountName: provider == .claude ? claudeAccountName : nil,
+                                     check: provider == .claude && tile.accountID == nil
+                                        ? claudeCheck
+                                        : (provider == .antigravity ? antigravityCheck : nil))
             }
         case .spend:
             NotchAgentSpendCard(snapshot: snapshot, providers: providers, period: shown, text: text)
@@ -162,6 +186,28 @@ struct NotchAgentsView: View {
         return NotchAgentAccount(name: state.profile.name, limits: state.currentLimits(at: now), plan: state.plan,
                                  checking: state.checking, failure: failure, refreshHint: strings.refreshHint,
                                  checkLabel: strings.check) { accounts.refresh(id: id, force: true) }
+    }
+
+    /// The default Claude card checks the account on request too, and says
+    /// why its reading may be behind.
+    private var claudeCheck: NotchAgentCheck {
+        NotchAgentCheck(checking: usage.claudeAccountChecking, failure: usage.claudeAccountFailure.map(text.claudeCode),
+                        label: FeatureStrings.codexAccounts(l10n.language).check, refresh: usage.checkClaudeAccount)
+    }
+
+    private var antigravityCheck: NotchAgentCheck {
+        let strings = FeatureStrings.codexAccounts(l10n.language)
+        let failure: String? = usage.antigravityAccountFailure.map {
+            switch $0 {
+            case .missing: return "Antigravity CLI not found"
+            case .outdated: return strings.update
+            case .needsSignIn: return strings.signIn
+            case .rateLimited: return strings.failed
+            case .unreadable, .unreachable: return strings.failed
+            }
+        }
+        return NotchAgentCheck(checking: usage.antigravityAccountChecking, failure: failure,
+                               label: strings.check, refresh: usage.checkAntigravityAccount)
     }
 
     private var claudeAccountName: String {
@@ -250,6 +296,35 @@ private struct NotchAgentAccount {
     let refresh: () -> Void
 }
 
+/// A default reading that can also be checked on request: Claude's, which
+/// otherwise waits for the Claude app or the next scheduled check.
+private struct NotchAgentCheck {
+    let checking: Bool
+    let failure: String?
+    let label: String
+    let refresh: () -> Void
+}
+
+private struct NotchAgentRefreshButton: View {
+    let checking: Bool
+    let label: String
+    let refresh: () -> Void
+
+    var body: some View {
+        // A check waiting its turn shows as one under way.
+        if checking {
+            ProgressView().controlSize(.mini).scaleEffect(0.65).frame(width: 12, height: 12)
+        } else {
+            Button(action: refresh) {
+                Image(systemName: "arrow.clockwise").font(.system(size: 10))
+            }
+            .buttonStyle(.plain)
+            .help(label)
+            .accessibilityLabel(label)
+        }
+    }
+}
+
 private struct NotchAgentLimitsCard: View {
     let provider: AgentProvider
     let snapshot: AgentUsageSnapshot
@@ -258,6 +333,7 @@ private struct NotchAgentLimitsCard: View {
     let text: NotchAgentStrings
     var account: NotchAgentAccount? = nil
     var accountName: String? = nil
+    var check: NotchAgentCheck? = nil
     @Environment(\.locale) private var locale
 
     private var limits: AgentLimits? {
@@ -289,20 +365,14 @@ private struct NotchAgentLimitsCard: View {
                     HStack(spacing: 4) {
                         if let account {
                             if let plan = account.plan { NotchAgentChip(text: plan, tint: provider.tint) }
-                            // A check waiting its turn shows as one under way.
-                            if account.checking {
-                                ProgressView().controlSize(.mini).scaleEffect(0.65).frame(width: 12, height: 12)
-                            } else {
-                                Button(action: account.refresh) {
-                                    Image(systemName: "arrow.clockwise").font(.system(size: 10))
-                                }
-                                .buttonStyle(.plain)
-                                .help(account.checkLabel)
-                                .accessibilityLabel(account.checkLabel)
-                            }
+                            NotchAgentRefreshButton(checking: account.checking, label: account.checkLabel,
+                                                    refresh: account.refresh)
                         } else {
                             if let plan = snapshot.plans[provider] { NotchAgentChip(text: plan.name, tint: provider.tint) }
                             if !snapshot.working(provider).isEmpty { NotchAgentPulse(tint: provider.tint, size: 5) }
+                            if let check {
+                                NotchAgentRefreshButton(checking: check.checking, label: check.label, refresh: check.refresh)
+                            }
                         }
                     }
                 }
@@ -326,9 +396,17 @@ private struct NotchAgentLimitsCard: View {
                     }
                 } else if windows.isEmpty {
                     estimate
+                    if let failure = check?.failure { status(failure, warning: true) }
                 } else {
                     meters(windows)
-                    if windows.count == 1 { caption }
+                    if let check {
+                        // Why the reading may be behind, or how old it is.
+                        if let note = NotchAgentSupport.accountNotes(
+                            hasWindows: true, checking: check.checking, failure: check.failure, hint: "",
+                            loading: text.loading, updated: limits.map(updated)).caption {
+                            status(note, warning: check.failure != nil || stale)
+                        }
+                    } else if windows.count == 1 { caption }
                 }
             }
         }
@@ -339,7 +417,19 @@ private struct NotchAgentLimitsCard: View {
         VStack(spacing: 5) {
             ForEach(windows) { row($0) }
         }
-        .opacity(stale ? 0.6 : 1)
+        .opacity(NotchAgentSupport.limitOpacity(stale: stale))
+    }
+
+    private func updated(_ limits: AgentLimits) -> String {
+        text.updated(limits.observedAt.formatted(.relative(presentation: .named, unitsStyle: .abbreviated).locale(locale)))
+    }
+
+    private func status(_ note: String, warning: Bool) -> some View {
+        Text(note)
+            .font(.system(size: 8.5))
+            .foregroundStyle(warning ? Color.orange : Color.secondary)
+            .lineLimit(1)
+            .help(note)
     }
 
     /// How old a reading is, once it is old enough to have missed use elsewhere.

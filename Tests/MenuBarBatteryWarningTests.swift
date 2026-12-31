@@ -40,10 +40,20 @@ enum MenuBarBatteryWarningTests {
                                             pressure: MemoryPressure?) -> NSAttributedString { preconditionFailure() }
         static func networkBlockAttachment(down: String, up: String, style: MenuBarBlockStyle) -> NSAttributedString { preconditionFailure() }
         static func diskActivityBlockAttachment(read: String, write: String, style: MenuBarBlockStyle) -> NSAttributedString { preconditionFailure() }
+        static func cleanMetricBlockAttachment(label: String?, value: String, minimumValue: String,
+                                               style: MenuBarBlockStyle, pressure: MemoryPressure?,
+                                               warning: BatteryWarning) -> NSAttributedString { preconditionFailure() }
+        static func verticalLabelRateBlockAttachment(label: String?, top: String, bottom: String,
+                                                     style: MenuBarBlockStyle) -> NSAttributedString { preconditionFailure() }
+        static func batteryPillBlockAttachment(percent: Int, isCharging: Bool, externalConnected: Bool,
+                                               warning: BatteryWarning, style: MenuBarBlockStyle) -> NSAttributedString { preconditionFailure() }
+        static func batteryIconOnlyBlockAttachment(percent: Int, isCharging: Bool, externalConnected: Bool,
+                                                   warning: BatteryWarning, style: MenuBarBlockStyle) -> NSAttributedString { preconditionFailure() }
+        static func dividerBlockAttachment(single: Bool) -> NSAttributedString { preconditionFailure() }
     }
 
     static func run(_ suite: TestSuite) {
-        let domain = "com.vorssaint.tests.menu-bar-battery-warning"
+        let domain = "com.noctier.tests.menu-bar-battery-warning"
         let defaults = UserDefaults(suiteName: domain)!
         defaults.removePersistentDomain(forName: domain)
         ReviewDefaults.current = defaults

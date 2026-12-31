@@ -53,6 +53,9 @@ final class RecorderComposer {
         let showsClickRing: Bool
         let plate: CIImage?
         let mask: CIImage?
+        /// A recorded window's own shape in source pixels, so its rounded
+        /// corners show the backdrop instead of the master's black.
+        var windowShape: CIImage? = nil
         /// Lines of text and, for each frame, how solid each one is. Solved
         /// once like everything else, so a frame is a lookup.
         let texts: [RecorderTextOverlay]
@@ -94,6 +97,13 @@ final class RecorderComposer {
     func render(_ source: CIImage, at seconds: Double) -> CIImage {
         let index = frameIndex(for: seconds)
         var content = source.cropped(to: CGRect(origin: .zero, size: plan.sourceSize))
+        if let shape = plan.windowShape {
+            // Cut before the zoom so a corner keeps its shape at any scale.
+            content = content.applyingFilter("CIBlendWithMask", parameters: [
+                kCIInputBackgroundImageKey: CIImage.empty(),
+                kCIInputMaskImageKey: shape,
+            ])
+        }
         content = blurred(content, at: seconds)
 
         let pointerWasOnScreen = plan.pointerVisible.indices.contains(index)
@@ -108,7 +118,10 @@ final class RecorderComposer {
         if let mask = plan.mask {
             let background = plan.plate ?? CIImage(color: .black)
                 .cropped(to: CGRect(origin: .zero, size: plan.canvasSize))
-            content = content.applyingFilter("CIBlendWithMask", parameters: [
+            // A window cut to its own shape is see-through at the corners,
+            // and the backdrop belongs there too.
+            let foreground = plan.windowShape == nil ? content : content.composited(over: background)
+            content = foreground.applyingFilter("CIBlendWithMask", parameters: [
                 kCIInputBackgroundImageKey: background,
                 kCIInputMaskImageKey: mask,
             ])
@@ -337,6 +350,11 @@ final class RecorderComposer {
     /// there is nothing drawn on it: answering with it after a failure would
     /// hand back a file missing the areas kept unreadable, and everything else
     /// the person put on the picture.
+    ///
+    /// `forDisplay` is for a composition a player shows. The compositor draws
+    /// sRGB, and a player given frames that do not say so reads them as
+    /// Rec. 709 and shows them with crushed shadows. An export must not set
+    /// it: its reader converts to the Rec. 709 the file is written in.
     static func videoComposition(track: AVAssetTrack,
                                  asset: AVAsset,
                                  duration: CMTime,
@@ -344,7 +362,8 @@ final class RecorderComposer {
                                  composer: RecorderComposer?,
                                  sourceSize: CGSize,
                                  outputSize: CGSize,
-                                 playbackSpeed: Double = 1) async -> AVMutableVideoComposition? {
+                                 playbackSpeed: Double = 1,
+                                 forDisplay: Bool = false) async -> AVMutableVideoComposition? {
         if let composer {
             // Not AVFoundation's Core Image handler: with a moving pointer it
             // compiled new GPU programs frame after frame and kept them for as
@@ -375,6 +394,12 @@ final class RecorderComposer {
                                                timescale: CMTimeScale(max(1, frameRate)))
             composition.renderSize = composer.canvasSize
             composition.sourceTrackIDForFrameTiming = kCMPersistentTrackID_Invalid
+            if forDisplay {
+                composition.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2
+                // AVFoundation's own name for this value needs macOS 15.
+                composition.colorTransferFunction = kCVImageBufferTransferFunction_sRGB as String
+                composition.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
+            }
             return composition
         }
         let naturalSize = (try? await track.load(.naturalSize)) ?? sourceSize

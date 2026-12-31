@@ -24,6 +24,7 @@ enum AgentLogEntry: Equatable {
     /// A step ended expecting the agent to go on; unless work follows soon,
     /// the agent stopped there and its turn is over.
     case turnSettled(Date)
+    case turnSettledDeferred(Date, finishes: Bool)
     case turnEnded(Date?, completed: Bool, duration: TimeInterval?)
     case reset(Date)
 }
@@ -93,6 +94,15 @@ struct AgentLogState: Equatable {
     /// Claude's shell commands still waiting for their result, by tool call.
     /// They run on the Mac, so the turn goes on without the network.
     var runningCommands: Set<String> = []
+    /// Antigravity subagent and deferred turn-settlement state.
+    var antigravitySubagent = false
+    var antigravityRoot = ""
+    var antigravityNamedWorkspace = false
+    var antigravityFinalDate: Date?
+    var antigravityModelDate: Date?
+    var antigravitySeenSteps: Set<Int> = []
+    /// Gemini CLI open turn tracker.
+    var geminiTurnOpen = false
 
     mutating func setUnmeteredResponse(_ response: CursorUnmeteredResponse?, id: String) {
         let previous = cursorUnmeteredResponses[id]

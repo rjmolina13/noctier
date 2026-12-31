@@ -104,6 +104,7 @@ enum ScreenshotShareCompletionTests {
         func normalizedRecords(_ records: [ScreenshotShareRecord]) -> [ScreenshotShareRecord] { records }
         func deleteRemote(_ record: ScreenshotShareRecord) async throws {}
         func scheduleExpiryRefresh() {}
+        func revealSavedCapture(_ url: URL) {}
     }
 
     class State {
@@ -404,10 +405,13 @@ enum ScreenshotShareCompletionTests {
             SharingDefaults.standard.enabled = scenario != "links off"
             AppFeature.available = scenario != "feature off"
             let png = Data([137, 80, 78, 71, 13, 10, 26, 10])
-            _ = try? await gate.createLink(pngData: png, duration: .oneHour)
-            suite.expect(gate.session.uploads == (scenario == "enabled" ? 1 : 0)
+            let created = try? await gate.createLink(pngData: png, duration: .oneHour)
+            if let created, created.endpoint.isFileURL {
+                try? FileManager.default.removeItem(at: created.url)
+            }
+            suite.expect(gate.session.uploads == 0
                          && gate.writes == (scenario == "enabled" ? 1 : 0),
-                         "service checks \(scenario) before persistence or any upload")
+                         "service saves locally only when \(scenario) and never uploads remotely")
         }
         SharingDefaults.standard.enabled = true
         AppFeature.available = true

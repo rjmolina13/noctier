@@ -30,7 +30,10 @@ struct ScreenshotShareRecord: Codable, Equatable, Identifiable {
     let deleteToken: String
 
     var url: URL {
-        endpoint.appendingPathComponent("s", isDirectory: true)
+        if endpoint.isFileURL {
+            return endpoint.appendingPathComponent(id, isDirectory: false)
+        }
+        return endpoint.appendingPathComponent("s", isDirectory: true)
             .appendingPathComponent(id, isDirectory: false)
     }
 }
@@ -81,8 +84,16 @@ enum ScreenshotSharingSupport {
         return true
     }
 
-    static let productionEndpoint = URL(string: "https://screenshots.vorssaint.com")!
-    static let developerBundleIdentifier = "com.vorssaint.utils.dev"
+    static let localCapturesDirectory: URL = {
+        let pictures = FileManager.default.urls(for: .picturesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Pictures", isDirectory: true)
+        return pictures
+            .appendingPathComponent("Noctier", isDirectory: true)
+            .appendingPathComponent("Captures", isDirectory: true)
+    }()
+
+    static let productionEndpoint = URL(string: "https://github.com/rjmolina13/noctier")!
+    static let developerBundleIdentifier = "com.noctier.app.dev"
     static let maximumUploadBytes = 25 * 1_024 * 1_024
 
     static func endpoint(bundleIdentifier: String?, developerOverride: String?) -> URL {

@@ -83,6 +83,7 @@ enum MixerUniversalRoutingContract {
             var gain: Float = 4
             var tappedObjects: [AudioObjectID] = [100]
             var hasRenderedAudio = true
+            var isMuteOnly = false
             let gainBox = MixerGainBox(4)
             init() { render() }
             func render() { gainBox.confirm(gainBox.ticket) }
@@ -136,7 +137,7 @@ enum MixerUniversalRoutingContract {
         let mixer = Mixer()
         mixer.volumes = [:]
         defer { mixer.volumes = [:] }
-        let levels = ["com.valvesoftware.steam": 0.25, "org.example.devicehub": 0.5,
+        let levels = ["com.valvesoftware.steam": 0.25, "com.apple.dt.Devices": 0.5,
                       "com.example.gloomhaven": 0.75]
         func discover() -> [MixerApp] {
             let request = Mixer.RefreshRequest(savedVolumes: mixer.savedVolumes())
@@ -164,6 +165,104 @@ enum MixerUniversalRoutingContract {
                          "a slider records only its boosted position for the current curve")
             mixer.setVolume(1, for: app)
             suite.expect(Preferences.standard.savedBoosts.isEmpty, "returning to unity clears the recorded boost")
+        }
+    }
+
+    private static func simulatorVolumes(_ suite: TestSuite) {
+        let mixer = Mixer()
+        let hubID = "com.apple.dt.Devices"
+        let phoneID = "simulator:phone"
+        let tabletID = "simulator:tablet"
+        mixer.volumes = [hubID: 0, tabletID: 0.5]
+        defer { mixer.volumes = [:] }
+
+        func discover(_ objects: [AudioObjectID]) -> [MixerApp] {
+            let request = Mixer.RefreshRequest(savedVolumes: mixer.savedVolumes(), savedOutputs: mixer.savedRoutes)
+            return mixer.applyingCurrentVolumes(to: Mixer.processRows(
+                for: objects, request: request, availableUIDs: ["speakers"], defaultUID: "speakers"))
+        }
+
+        mixer.apps = discover([102, 205, 206, 207, 208])
+        guard let hub = mixer.apps.first(where: { $0.id == hubID }),
+              let phone = mixer.apps.first(where: { $0.id == phoneID }),
+              let tablet = mixer.apps.first(where: { $0.id == tabletID }) else {
+            suite.expect(false, "Device Hub and each simulator with an audio connection have separate rows")
+            return
+        }
+        let other = mixer.apps.first(where: { $0.id == MixerRoutingSupport.otherAudioPersistenceID })
+        suite.expect(mixer.apps.count == 4 && hub.audioObjects == [102]
+                     && phone.audioObjects == [205, 207] && tablet.audioObjects == [206]
+                     && other?.audioObjects == [208],
+                     "simulator audio groups by device and unrelated background audio stays out of simulator rows")
+        suite.expect(phone.volume == 1 && tablet.volume == 0.5
+                     && [phone, tablet].allSatisfy { $0.playbackVolume == 0 && mixer.rowMayBeTapped($0) },
+                     "saved Device Hub mute applies to both simulators without overwriting their volume")
+
+        mixer.setVolume(0.5, for: hub)
+        let updatedPhone = mixer.applied.first { $0.id == phoneID }
+        let updatedTablet = mixer.applied.first { $0.id == tabletID }
+        suite.expect(updatedPhone?.playbackVolume == 0.5 && updatedTablet?.playbackVolume == 0.25,
+                     "moving Device Hub's slider updates both existing simulator routes immediately")
+        mixer.setVolume(0, for: phone)
+        let refreshed = discover([102, 206, 209])
+        suite.expect(refreshed.first { $0.id == phoneID }?.volume == 0
+                     && refreshed.first { $0.id == phoneID }?.audioObjects == [209]
+                     && refreshed.first { $0.id == tabletID }?.playbackVolume == 0.25,
+                     "a simulator retains its own mute across process replacement without affecting its neighbor")
+        mixer.setVolume(0, for: hub)
+        mixer.apps = discover([206])
+        guard let closedHub = mixer.apps.first(where: { $0.id == hubID }),
+              let playingTablet = mixer.apps.first(where: { $0.id == tabletID }) else {
+            suite.expect(false, "quitting Device Hub during playback leaves its master slider available")
+            return
+        }
+        suite.expect(closedHub.audioObjects.isEmpty && closedHub.volume == 0
+                     && playingTablet.isPlaying && playingTablet.volume == 0.5
+                     && playingTablet.playbackGain == 0 && mixer.appNeedsEngine(playingTablet),
+                     "quitting Device Hub keeps an active simulator muted without changing its own volume")
+
+        Mixer.NSRunningApplication.deviceHubRunning = true
+        defer { Mixer.NSRunningApplication.deviceHubRunning = false }
+        mixer.apps = discover([206])
+        guard let reopenedHub = mixer.apps.first(where: { $0.id == hubID }) else {
+            suite.expect(false, "reopening Device Hub retains the master slider")
+            return
+        }
+        suite.expect(reopenedHub.audioObjects.isEmpty && !reopenedHub.canChooseOutput && reopenedHub.volume == 0
+                     && mixer.apps.first { $0.id == tabletID }?.playbackGain == 0,
+                     "reopening Device Hub during playback keeps the simulator muted")
+
+        mixer.setOutputDeviceUID("airpods", for: reopenedHub)
+        suite.expect(mixer.savedRoutes[hubID] == nil,
+                     "a master-only Device Hub row cannot save an ineffective output route")
+        mixer.setOutputDeviceUID("airpods", for: playingTablet)
+        suite.expect(mixer.savedRoutes[tabletID] == "airpods",
+                     "a simulator still has its own output route")
+        mixer.apps = discover([102, 206])
+        guard let hubWithAudio = mixer.apps.first(where: { $0.id == hubID }) else {
+            suite.expect(false, "Device Hub with its own stream has a row")
+            return
+        }
+        mixer.setOutputDeviceUID("airpods", for: hubWithAudio)
+        suite.expect(mixer.savedRoutes[hubID] == "airpods",
+                     "Device Hub can pick an output when its own audio objects are present")
+
+        mixer.apps = discover([206])
+        suite.expect(mixer.apps.first { $0.id == hubID }?.selectedOutputDeviceUID == nil,
+                     "a saved route for Device Hub stays out of its master-only row")
+        mixer.setOutputDeviceUID("speakers", for: hubWithAudio)
+        suite.expect(mixer.savedRoutes[hubID] == "airpods",
+                     "an open output menu cannot change the saved route after Device Hub loses its audio objects")
+        mixer.setVolume(1, for: reopenedHub)
+        suite.expect(mixer.apps.first { $0.id == tabletID }?.playbackVolume == 0.5,
+                     "restoring the master to unity restores the simulator's own gain")
+        mixer.apps = discover([206])
+        if let idleHub = mixer.apps.first(where: { $0.id == hubID }) {
+            suite.expect(!idleHub.isPlaying && idleHub.volume == 1
+                         && mixer.shouldShowApp(idleHub, hideInactiveApps: true),
+                         "an active simulator keeps the idle master slider visible")
+        } else {
+            suite.expect(false, "Device Hub is discoverable at unity gain")
         }
     }
 
@@ -370,7 +469,7 @@ enum MixerUniversalRoutingContract {
         suite.expect(tapped([105, 107]) == [105] && tapped([107]) == nil,
                      "the running application protects a detached accessory whose HAL bundle id is missing")
         for bundle in ["com.hnc.Discord.helper", "com.microsoft.teams2.helper", "us.zoom.CptHost",
-                       "com.ableton.live.helper"] {
+                       "com.ableton.live.helper", "com.apple.replayd"] {
             Mixer.bundleIDs = [106: bundle]
             for silent in [Set<AudioObjectID>(), [106]] {
                 Mixer.silentObjects = silent
@@ -755,7 +854,74 @@ enum MixerUniversalRoutingContract {
                      "only the last requested default receives the pending boost")
     }
 
+    private static func muteWithoutRendering(_ suite: TestSuite) {
+        let mixer = Mixer()
+        defer { mixer.volumes = [:] }
+        var app = row()
+        mixer.apps = [app]
+        let engine = Mixer.Engine()
+        engine.outputDeviceUID = "airpods"
+        let token = mixer.beginBuild(app.id)
+        mixer.setVolume(0, for: app)
+        app = mixer.apps[0]
+        suite.expect(token != nil && mixer.builds.pending[app.id]?.gainBox.buildGain == 0
+                     && app.acceptsDelivery(engine, hasCurrentEngine: false)
+                     && !app.matchesPlaybackMode(of: engine),
+                     "a first renderer muted in flight bridges at zero until the silent tap arrives")
+        mixer.builds.invalidateAll()
+        engine.isMuteOnly = true
+        mixer.engines[app.id] = engine
+        suite.expect(app.matchesPlaybackMode(of: engine) && !app.canConfirm(on: engine),
+                     "a silent tap does not confirm an audible raise")
+        app.effectiveOutputDeviceUID = nil
+        suite.expect(app.keepsMute(engine), "losing the default device keeps the process mute")
+        app.effectiveOutputDeviceUID = "speakers"
+        suite.expect(app.keepsMute(engine), "switching to speakers does not interrupt mute")
+        app.isBypassed = true
+        suite.expect(!app.keepsMute(engine), "bypass releases the process mute")
+        app.isBypassed = false
+        app.effectiveOutputDeviceUID = AirPlayRouteManager.airPlaySentinelUID
+        suite.expect(!app.keepsMute(engine), "the dedicated AirPlay route keeps its own renderer")
+        app.effectiveOutputDeviceUID = "airpods"
+        mixer.setVolume(0.01, for: app)
+        var raised = mixer.apps[0]
+        suite.expect(!raised.acceptsDelivery(engine, hasCurrentEngine: true) && raised.pendingVolume?.safeVolume == 0,
+                     "unmute rejects a late silent tap and waits for audible output")
+        let firstMute = Mixer()
+        firstMute.apps = [row()]
+        firstMute.setVolume(0, for: firstMute.apps[0])
+        _ = firstMute.beginBuild(app.id)
+        firstMute.setVolume(0.01, for: firstMute.apps[0])
+        let unmuting = firstMute.apps[0]
+        suite.expect(unmuting.acceptsDelivery(engine, hasCurrentEngine: false)
+                     && !unmuting.matchesPlaybackMode(of: engine) && !unmuting.canConfirm(on: engine),
+                     "a first mute delivered during unmute keeps native sound suppressed until a renderer starts")
+        raised.restoreMuteAfterFailedRaise()
+        suite.expect(raised.keepsMute(engine) && raised.pendingVolume == nil && raised.mutedRequest == 0.01,
+                     "exhausting retries restores mute and remembers the requested level")
+        mixer.resetVolume(for: mixer.apps[0])
+        suite.expect(!mixer.appNeedsEngine(mixer.apps[0]) && mixer.volumes.isEmpty,
+                     "a native reset can release mute without starting a renderer")
+        app.selectedOutputDeviceUID = "airpods"
+        mixer.apps = [app]
+        mixer.resetVolume(for: app)
+        suite.expect(mixer.appNeedsEngine(mixer.apps[0]) && mixer.apps[0].pendingVolume?.safeVolume == 0,
+                     "a pinned reset still waits for the chosen output")
+
+        var builds = MixerEngineBuilds()
+        let route = MixerEngineRecovery.Configuration(objects: [100], outputDeviceUID: "airpods")
+        let first = builds.begin(app.id, configuration: route, volume: 1)
+        builds.invalidate(app.id)
+        suite.expect(first?.gainBox.value == 0 && first?.gainBox.buildGain == nil,
+                     "cancellation silences a started build without requesting a new mute")
+        let second = builds.begin(app.id, configuration: route, volume: 0)
+        builds.invalidateAll()
+        suite.expect(second != nil && second?.gainBox.buildGain == nil,
+                     "stopping the mixer cancels queued mute taps")
+    }
+
     static func run(_ suite: TestSuite) {
+        muteWithoutRendering(suite)
         startingTap(suite)
         finderFirstConnection(suite)
         muteDuringHandoff(suite)
@@ -766,6 +932,7 @@ enum MixerUniversalRoutingContract {
         Preferences.standard.values = [:]
         Preferences.standard.arrays = [:]
         distinctProcessVolumes(suite)
+        simulatorVolumes(suite)
         unownedAudioRow(suite)
         unownedAudioBetweenSounds(suite)
         unownedUniversalRoute(suite)
@@ -976,23 +1143,32 @@ extension MixerUniversalRoutingContract.Mixer {
     }
 
     struct NSRunningApplication {
+        static var deviceHubRunning = false
         let processIdentifier: pid_t = -1
         let bundleIdentifier: String?
         let localizedName: String?
         init?(processIdentifier pid: pid_t) {
             switch pid {
             case 14271: (bundleIdentifier, localizedName) = ("com.valvesoftware.steam", "Steam")
-            case 2836: (bundleIdentifier, localizedName) = ("org.example.devicehub", "Device Hub")
+            case 2836: (bundleIdentifier, localizedName) = ("com.apple.dt.Devices", "Device Hub")
             case 44794: (bundleIdentifier, localizedName) = ("com.example.gloomhaven", "Gloomhaven")
             case 30002: (bundleIdentifier, localizedName) = ("com.hnc.Discord.helper", "Discord Helper")
             default: return nil
             }
         }
+
+        static func runningApplications(withBundleIdentifier id: String) -> [NSRunningApplication] {
+            guard deviceHubRunning, id == "com.apple.dt.Devices",
+                  let app = NSRunningApplication(processIdentifier: 2836) else { return [] }
+            return [app]
+        }
     }
 
     enum ResponsibleProcess {
         static func regularAppOwnerPid(of pid: pid_t) -> pid_t? {
-            MixerRoutingSupport.regularAppOwnerPid(of: pid, responsiblePid: [2836, 30000, 30001, 30002].contains(pid) ? pid : 14271,
+            MixerRoutingSupport.regularAppOwnerPid(
+                of: pid,
+                responsiblePid: [2836, 30000, 30001, 30002].contains(pid) || pid >= 60000 ? pid : 14271,
                 isRegularApp: { $0 != 30002 && NSRunningApplication(processIdentifier: $0) != nil }, parentPid: { _ in 0 })
         }
         static func displayName(pid: pid_t, fallback: String) -> String {
@@ -1000,9 +1176,31 @@ extension MixerUniversalRoutingContract.Mixer {
         }
     }
 
+    struct SimulatorAudioDevice {
+        let ownerPid: pid_t
+        let id: String
+        let name: String
+
+        struct Discovery {
+            mutating func device(for pid: pid_t) -> SimulatorAudioDevice? {
+                switch pid {
+                case 60001, 60003:
+                    return SimulatorAudioDevice(ownerPid: 61001, id: "simulator:phone", name: "iPhone")
+                case 60002:
+                    return SimulatorAudioDevice(ownerPid: 61002, id: "simulator:tablet", name: "iPad")
+                case 60005:
+                    return SimulatorAudioDevice(ownerPid: 61003, id: "simulator:phone", name: "iPhone")
+                default:
+                    return nil
+                }
+            }
+        }
+    }
+
     static func read(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector, _ pid: inout pid_t) -> Bool {
         let owners: [AudioObjectID: pid_t] = [101: 14271, 102: 2836, 103: 44794, 104: 20000, 105: 30000,
-                                               106: 30001, 107: 30002]
+                                               106: 30001, 107: 30002,
+                                               205: 60001, 206: 60002, 207: 60003, 208: 60004, 209: 60005]
         guard selector == kAudioProcessPropertyPID, let value = owners[object] else { return false }
         pid = value
         return true

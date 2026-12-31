@@ -31,7 +31,15 @@ enum MediaWorkspaceLayoutTests {
         func updateNSView(_ view: NSView, context: Context) { fixture.pickerView = view }
     }
 
+    final class FilePicker {
+        var cancelled = false
+        func cancel(_ sender: Any?) { cancelled = true }
+    }
+
     final class DropFixture {
+        var modalPanel: FilePicker?
+        var panel: FilePicker?
+        weak var inputPanel: FilePicker?
         var tool = MediaTool.videoCompressor
         var running = false
         var pendingDrop: UUID?
@@ -66,6 +74,35 @@ enum MediaWorkspaceLayoutTests {
         lazy var service = Presentation(archives)
     }
 
+    private static func testReopenedPanelControlClick(_ suite: TestSuite) {
+        let content = HStack(spacing: 0) {
+            Button("Choose File") {}.frame(width: 100, height: 48)
+            Text("Caption").frame(width: 100, height: 48).background(Color.gray)
+            Button("Disabled") {}.disabled(true).frame(width: 100, height: 48)
+        }.background(PanelPageMarker()).environment(\.accessibilityEnabled, true)
+        let document = NSHostingView(rootView: content)
+        document.frame.size = CGSize(width: 300, height: 48)
+        let scroll = NSScrollView(frame: document.frame)
+        scroll.documentView = document
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 300, height: 80),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView?.addSubview(scroll)
+        window.contentView?.layoutSubtreeIfNeeded()
+        func control(at point: CGPoint, type: NSEvent.EventType = .leftMouseDown,
+                     modifiers: NSEvent.ModifierFlags = []) -> Bool {
+            let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: modifiers,
+                                           timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                           eventNumber: 1, clickCount: 1, pressure: 1)!
+            return PanelPageMarker.find(in: document)?.isControlClick(event) == true
+        }
+        suite.expect(control(at: CGPoint(x: 50, y: 24)), "the first click on Choose File counts before dispatch")
+        suite.expect(!control(at: CGPoint(x: 50, y: 24), type: .rightMouseDown), "a secondary click on Choose File leaves click-away active")
+        suite.expect(!control(at: CGPoint(x: 50, y: 24), modifiers: .control), "a Control-click on Choose File leaves click-away active")
+        suite.expect(!control(at: CGPoint(x: 250, y: 24)), "a disabled button leaves click-away active")
+        suite.expect(!control(at: CGPoint(x: 150, y: 24)), "a static caption beside a page control leaves click-away active")
+        suite.expect(!control(at: CGPoint(x: 50, y: 65)), "panel chrome leaves click-away active")
+    }
+
     static func run(_ suite: TestSuite) {
         func settle(_ condition: () -> Bool) -> Bool {
             let deadline = Date().addingTimeInterval(2)
@@ -74,6 +111,7 @@ enum MediaWorkspaceLayoutTests {
             }
             return condition()
         }
+        testReopenedPanelControlClick(suite)
         let fixture = Fixture()
         let fileView = FileView()
         _ = fileView.archives.openMedia(.videoCompressor, inputs: [])
@@ -281,6 +319,19 @@ enum MediaWorkspaceLayoutTests {
             suite.expect(selection.events.isEmpty, "reselecting the current tool does not reset work or restart its animation")
         }
 
+        func toolSelector(in view: NSView) -> NSSegmentedControl? {
+            if let control = view as? NSSegmentedControl { return control }
+            return view.subviews.lazy.compactMap(toolSelector).first
+        }
+        let toolHost = NSHostingView(rootView: picker)
+        for isOpen in [true, false] {
+            toolHost.rootView = ToolPicker(pickerIsOpen: isOpen, fixture: selection, onToolChange: nil)
+            suite.expect(settle {
+                toolHost.layoutSubtreeIfNeeded()
+                return toolSelector(in: toolHost)?.isEnabled == !isOpen
+            }, "Media tool selection is disabled while its file picker is open and enabled after dismissal")
+        }
+
         func types(in view: NSView) -> Set<NSPasteboard.PasteboardType> {
             view.subviews.reduce(into: Set(view.registeredDraggedTypes)) { $0.formUnion(types(in: $1)) }
         }
@@ -291,6 +342,17 @@ enum MediaWorkspaceLayoutTests {
             _ = input.fittingSize
             suite.expect(direct ? settle { !types(in: input).isEmpty } : types(in: input).isEmpty,
                          "the media tool accepts a direct drop while the Files session leaves its chooser in control")
+        }
+        for choosingInput in [true, false] {
+            let selection = DropFixture()
+            selection.panel = FilePicker()
+            if choosingInput { selection.inputPanel = selection.panel }
+            let input = NSHostingView(rootView: Input(acceptsDirectDrops: true, fixture: selection))
+            input.frame = CGRect(x: 0, y: 0, width: 300, height: 70)
+            input.layoutSubtreeIfNeeded()
+            _ = input.fittingSize
+            suite.expect(settle { types(in: input).isEmpty != choosingInput },
+                         "only the input chooser leaves the Finder drop target registered")
         }
         inputDelivery(suite, settle: settle)
     }
@@ -315,7 +377,28 @@ enum MediaWorkspaceLayoutTests {
             let note = directory.appendingPathComponent("notes.txt")
             for url in [image, video, note] { try Data([0]).write(to: url) }
             let selection = DropFixture()
+            let picker = FilePicker()
+            selection.panel = picker
+            selection.inputPanel = picker
             let receiver = Input(acceptsDirectDrops: true, fixture: selection)
+            suite.expect(receiver.acceptDrop([provider(note)]) && settle { selection.rejections == 1 }
+                            && selection.inputs.isEmpty && !picker.cancelled,
+                         "an unsupported Finder drop leaves Choose File open")
+            selection.rejections = 0
+            suite.expect(receiver.acceptDrop([provider(video)]) && settle { selection.inputs == [video] }
+                            && picker.cancelled && selection.inputPanel == nil,
+                         "a validated Finder drop fills the input and dismisses its chooser")
+            selection.panel = FilePicker()
+            suite.expect(!receiver.acceptDrop([provider(note)]) && selection.pendingDrop == nil
+                            && selection.inputs == [video] && selection.rejections == 0,
+                         "a destination or watermark chooser refuses drops before loading providers")
+            selection.panel = nil
+            suite.expect(receiver.acceptDrop([provider(note)]), "input drops resume after dismissing the chooser")
+            selection.panel = FilePicker()
+            suite.expect(settle { selection.pendingDrop == nil } && selection.rejections == 0
+                            && selection.inputs == [video],
+                         "a drop that finishes while choosing a destination leaves the workspace untouched")
+            selection.panel = nil
             let notch = Routing.Notch()
             notch.directMediaDropWorkspace = selection
             for shelfEnabled in [false, true] {

@@ -1,6 +1,6 @@
-# Contributing to Vorssaint
+# Contributing to Noctier
 
-Vorssaint aims to stay small, native and readable. Contributions are accepted
+Noctier aims to stay small, native and readable. Contributions are accepted
 under GPL-3.0-or-later unless stated otherwise.
 
 ## Getting started
@@ -11,25 +11,28 @@ dependencies. `Package.swift` supports editor indexing; it does not assemble or
 sign the app bundle.
 
 ```sh
-git clone https://github.com/vorssaint/vorssaint-utils.git
-cd vorssaint-utils
+git clone https://github.com/rjmolina13/noctier.git
+cd noctier
 ./build.sh --dev
-./build/VorssaintDeveloper --selftest
+./build/NoctierDeveloper --selftest
 ./build.sh --test
 ```
 
 To install and launch the separate Developer app, use `./build.sh --dev --install`.
 It has its own preferences and permissions and does not replace the official app.
 A plain `./build.sh` builds the optimized variant used by CI; its health check is
-`./build/Vorssaint --selftest`.
+`./build/Noctier --selftest`.
 
 ### Stable signing
 
 Developer and install builds automatically try to create a stable local signing
 identity when none is available. You can also run `./Tools/setup-signing.sh`.
 Keep that identity across rebuilds: ad-hoc signatures change with the binary and
-can invalidate macOS permission grants. Check the build output for signing
-failures. For stale grants, see [troubleshooting](docs/TROUBLESHOOTING.md#resetting-permissions).
+can invalidate macOS permission grants. A Developer ID identity in your keychain
+takes precedence; when there are several, the first one listed is used unless
+`VORSSAINT_SIGNING_IDENTITY` names one, for example
+`VORSSAINT_SIGNING_IDENTITY="Developer ID Application: Your Name (TEAMID)" ./build.sh --dev`.
+Check the build output for signing failures. For stale grants, see [troubleshooting](docs/TROUBLESHOOTING.md#resetting-permissions).
 
 Official releases use Developer ID signing and notarization through the protected
 release workflow. Local signing does not produce an official release.
@@ -41,7 +44,7 @@ direction in an issue. Explain the user need, required permissions, dependencies
 and ongoing maintenance. Prefer existing macOS capabilities and repository code
 over a new subsystem. Keep each PR focused on one independently useful change.
 
-- App lifecycle lives in `Sources/Vorssaint/App`, shared catalogs and preferences
+- App lifecycle lives in `Sources/Noctier/App`, shared catalogs and preferences
   in `Core`, behavior in `Services`, views in `UI`, and diagnostics in `Support`.
   Keep reusable decisions outside views where they can be tested.
 - Check other callers and the upgrade path when fixing shared behavior.
@@ -54,7 +57,7 @@ over a new subsystem. Keep each PR focused on one independently useful change.
   permission prompts where applicable, and coverage tests.
 - New source files retain the project's SPDX license and copyright headers.
 
-Sensor changes should include a dump from `./build/Vorssaint --sensors` and the
+Sensor changes should include a dump from `./build/Noctier --sensors` and the
 Mac model. Selection logic lives in `TemperatureSensorSelector` and `SystemMonitor`.
 
 ## Validation
@@ -97,7 +100,7 @@ a stable release carries the fix, and can close the issue after two weeks withou
 a response. If the PR addresses only part of an issue, say exactly which part.
 
 For agent-assisted work, see [contributing with an agent](docs/AI-CONTRIBUTIONS.md).
-Bug reports and feature requests use the [issue forms](https://github.com/vorssaint/vorssaint-utils/issues/new/choose).
+Bug reports and feature requests use the [issue forms](https://github.com/rjmolina13/noctier/issues/new/choose).
 Report vulnerabilities through [private security reporting](SECURITY.md).
 
 ## Releases (maintainers)

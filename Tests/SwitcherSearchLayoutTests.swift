@@ -153,11 +153,11 @@ enum SwitcherSearchLayoutTests {
                         .frame(width: placement.leading)
                     Probe(name: "content")
                         .frame(width: switcher.iconRowLayout.previewSurfaceWidth,
-                               height: SwitcherIconRowLayout.previewHeight)
+                               height: switcher.iconRowLayout.previewHeight)
                     Spacer(minLength: 0)
                 }
                 .frame(width: placement.contentWidth,
-                       height: SwitcherIconRowLayout.previewHeight,
+                       height: switcher.iconRowLayout.previewHeight,
                        alignment: .leading)
             }
         }

@@ -5,6 +5,7 @@ import SwiftUI
 
 struct WindowLayoutSettings: View {
     @ObservedObject private var l10n = L10n.shared
+    @State private var windowCycleKey = GlobalShortcut.windowCycleKeyLabel()
     @ObservedObject private var permissions = Permissions.shared
     @ObservedObject private var features = FeatureRuntime.shared
     @ObservedObject private var service = WindowLayoutService.shared
@@ -47,7 +48,8 @@ struct WindowLayoutSettings: View {
                     Text(text.caption)
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    Label(text.permissionCaption, systemImage: "hand.raised")
+                    Label(l10n.s.accessibilityNamed(text.permissionCaption, language: l10n.language),
+                          systemImage: "hand.raised")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -224,7 +226,8 @@ struct WindowLayoutSettings: View {
                         .onChange(of: dockClickCycleWindows) { _, _ in
                             DockClickService.shared.syncWithPreferences()
                         }
-                    Text(l10n.s.dockClickCycleWindowsCaption)
+                    Text(GlobalShortcut.localizingWindowCycleKey(in: l10n.s.dockClickCycleWindowsCaption,
+                                                                key: windowCycleKey))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -250,6 +253,9 @@ struct WindowLayoutSettings: View {
         }
         .formStyle(.grouped)
         .onAppear { refreshSystemTilingState() }
+        .onReceive(NotificationCenter.default.publisher(for: GlobalShortcut.keyboardLayoutDidChange)) { _ in
+            windowCycleKey = GlobalShortcut.windowCycleKeyLabel()
+        }
         .onReceive(NotificationCenter.default.publisher(
             for: NSApplication.didBecomeActiveNotification)) { _ in
             refreshSystemTilingState()
@@ -418,10 +424,12 @@ struct WindowLayoutSettings: View {
     private var resultMessage: String? {
         switch service.lastResult {
         case .success(let restored): return restored ? text.restored : text.done
-        case .failure(.missingAccessibility): return text.missingPermission
+        case .failure(.missingAccessibility):
+            return l10n.s.accessibilityNamed(text.missingPermission, language: l10n.language)
         case .failure(.appAccessDenied(let name)):
             let guide = FeatureStrings.permissionGuide(l10n.language)
-            let path = Permissions.supportsScopedAccess ? guide.appControlPath : l10n.s.permissionAccessibility
+            let path = Permissions.supportsScopedAccess
+                ? guide.appControlPath : l10n.s.accessibilityPermissionDisplayName(l10n.language)
             return "\(name) · \(l10n.s.permissionRequired)\n\(path)"
         case .failure(.noWindow): return text.noWindow
         case .failure(.noRestore): return text.noRestore

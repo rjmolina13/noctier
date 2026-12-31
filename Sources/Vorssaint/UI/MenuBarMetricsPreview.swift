@@ -38,6 +38,22 @@ struct MenuBarMetricsPreview: View {
     @AppStorage(DefaultsKey.temperatureUnit) private var temperatureUnit = TemperatureUnit.celsius.rawValue
     @AppStorage(DefaultsKey.networkSpeedUnit) private var networkSpeedUnit = NetworkSpeedUnit.bytes
     @AppStorage(DefaultsKey.menuBarMetricSpacing) private var metricSpacing = "standard"
+    @AppStorage(DefaultsKey.menuBarCustomSpacing) private var customSpacing = MenuBarCustomStatsSupport.defaultCustomSpacing
+    @AppStorage(DefaultsKey.menuBarDynamicSpacing) private var dynamicSpacing = false
+    @AppStorage(DefaultsKey.menuBarCustomIconSpacing) private var customIconSpacing = false
+    @AppStorage(DefaultsKey.menuBarIconSpacing) private var iconSpacing = MenuBarCustomStatsSupport.defaultIconSpacing
+    @AppStorage(DefaultsKey.menuBarVerticalOffsetAuto) private var verticalOffsetAuto = true
+    @AppStorage(DefaultsKey.menuBarVerticalOffset) private var verticalOffset = 0.0
+    @AppStorage(DefaultsKey.menuBarFontFamily) private var fontFamilyRaw = MenuBarFontFamily.auto.rawValue
+    @AppStorage(DefaultsKey.menuBarFontWeight) private var fontWeightRaw = MenuBarFontWeight.auto.rawValue
+    @AppStorage(DefaultsKey.menuBarValueFontSize) private var valueFontSize = 0.0
+    @AppStorage(DefaultsKey.menuBarLabelFontFamily) private var labelFontFamilyRaw = MenuBarFontFamily.auto.rawValue
+    @AppStorage(DefaultsKey.menuBarLabelFontWeight) private var labelFontWeightRaw = MenuBarFontWeight.auto.rawValue
+    @AppStorage(DefaultsKey.menuBarLabelFontSize) private var labelFontSize = 0.0
+    @AppStorage(DefaultsKey.menuBarLabelValueSpacingAuto) private var labelValueSpacingAuto = true
+    @AppStorage(DefaultsKey.menuBarLabelValueSpacing) private var labelValueSpacing = 0.0
+    @AppStorage(DefaultsKey.menuBarCustomStats) private var customStats = false
+    @AppStorage(DefaultsKey.menuBarElementConfigs) private var elementConfigs = "{}"
     @AppStorage(DefaultsKey.menuBarHideIconWithMetrics) private var hideIconWithMetrics = false
     @AppStorage(DefaultsKey.menuBarSeparateMetrics) private var separateMetrics = false
     @ObservedObject private var l10n = L10n.shared
@@ -58,6 +74,22 @@ struct MenuBarMetricsPreview: View {
         let _ = temperatureUnit
         let _ = networkSpeedUnit
         let _ = metricSpacing
+        let _ = customSpacing
+        let _ = dynamicSpacing
+        let _ = customIconSpacing
+        let _ = iconSpacing
+        let _ = verticalOffsetAuto
+        let _ = verticalOffset
+        let _ = fontFamilyRaw
+        let _ = fontWeightRaw
+        let _ = valueFontSize
+        let _ = labelFontFamilyRaw
+        let _ = labelFontWeightRaw
+        let _ = labelFontSize
+        let _ = labelValueSpacingAuto
+        let _ = labelValueSpacing
+        let _ = customStats
+        let _ = elementConfigs
         let metrics = activeMetrics
         let lines = separateMetrics ? [] : MenuBarRenderer.lines(for: monitor.snapshot, metrics: metrics)
         // Separate items are their own status items, which macOS seats to
@@ -84,7 +116,10 @@ struct MenuBarMetricsPreview: View {
                 linesView(item)
             }
             if !iconHidden || !lines.isEmpty {
-                HStack(spacing: 5) {
+                let glyphGap: CGFloat = customIconSpacing
+                    ? CGFloat(MenuBarCustomStatsSupport.sanitizedSpacing(iconSpacing))
+                    : 5
+                HStack(spacing: glyphGap) {
                     if !iconHidden {
                         glyph
                             .frame(width: BlackHoleGlyph.pointSize.width,
@@ -108,6 +143,7 @@ struct MenuBarMetricsPreview: View {
 
     private func linesView(_ lines: [[MenuBarSegment]]) -> some View {
         let stacked = lines.count > 1
+        let globalY = verticalOffsetAuto ? 0.0 : MenuBarCustomStatsSupport.sanitizedVerticalOffset(verticalOffset)
         return VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
                 HStack(spacing: 0) {
@@ -118,6 +154,7 @@ struct MenuBarMetricsPreview: View {
                 .frame(height: MenuBarRenderer.statusLineHeight(stacked: stacked))
             }
         }
+        .offset(y: -CGFloat(globalY))
     }
 
     private var activeMetrics: [MenuBarMetric] {
@@ -167,58 +204,69 @@ struct MenuBarMetricsPreview: View {
                         style: style,
                         pressure: pressure,
                         warning: warning)
+        case let .cleanMetricBlock(label, value, minimumValue, style, pressure, warning):
+            cleanMetricBlock(label: label,
+                             value: value,
+                             minimumValue: minimumValue,
+                             style: style,
+                             pressure: pressure,
+                             warning: warning)
         case let .usageBarBlock(label, fraction, style, pressure):
             usageBarBlock(label: label,
                           fraction: fraction,
                           style: style,
                           pressure: pressure)
         case let .networkBlock(down, up, style):
-            let rows = networkUploadFirst ? [("↑", up), ("↓", down)] : [("↓", down), ("↑", up)]
-            VStack(alignment: .trailing, spacing: -0.6) {
-                Text(rows[0].0 + rows[0].1)
-                    .lineLimit(1)
-                Text(rows[1].0 + rows[1].1)
-                    .lineLimit(1)
-            }
-            .font(.system(size: MenuBarRenderer.networkBlockFontSize(style: style),
-                          weight: .semibold,
-                          design: .monospaced))
-            .foregroundStyle(.white)
-            .frame(width: MenuBarRenderer.rateBlockWidth(style: style),
-                   height: style == .readable ? 22 : 20,
-                   alignment: .center)
+            rateBlock(rows: networkUploadFirst ? [("↑", up), ("↓", down)] : [("↓", down), ("↑", up)],
+                      style: style)
         case let .diskActivityBlock(read, write, style):
-            VStack(alignment: .trailing, spacing: -0.6) {
-                Text("R\(read)")
-                    .lineLimit(1)
-                Text("W\(write)")
-                    .lineLimit(1)
-            }
-            .font(.system(size: MenuBarRenderer.networkBlockFontSize(style: style),
-                          weight: .semibold,
-                          design: .monospaced))
-            .foregroundStyle(.white)
-            .frame(width: MenuBarRenderer.rateBlockWidth(style: style),
-                   height: style == .readable ? 22 : 20,
-                   alignment: .center)
+            rateBlock(rows: [("R", read), ("W", write)], style: style)
+        case let .verticalLabelRateBlock(label, top, bottom, style):
+            verticalLabelRateBlock(label: label, top: top, bottom: bottom, style: style)
         case let .batteryBlock(percent, isCharging, externalConnected, warning, style):
+            let typography = MenuBarTypography.current()
             HStack(spacing: style == .readable ? 5 : 4) {
                 Image(systemName: BatteryPowerSupport.menuBarSymbol(percent: percent,
                                                                     isCharging: isCharging,
                                                                     externalConnected: externalConnected))
                     .font(.system(size: style == .readable ? 17 : 15.5, weight: .regular))
                 Text("\(max(0, min(100, percent)))%")
-                    .font(.system(size: style == .readable ? 13 : 12,
-                                  weight: .semibold,
-                                  design: .monospaced))
-                    .frame(minWidth: style == .readable ? 33 : 30, alignment: .leading)
+                    .font(typography.valueSwiftUIFont(baseSize: style == .readable ? 13 : 12,
+                                                      baseWeight: .semibold,
+                                                      monospacedDefault: true))
+                    .monospacedDigit()
+                    .frame(minWidth: dynamicSpacing ? 0 : (style == .readable ? 33 : 30), alignment: .leading)
             }
             .foregroundStyle(MenuBarRenderer.nsColor(for: warning).map { Color(nsColor: $0) } ?? .white)
             .fixedSize(horizontal: true, vertical: true)
+        case let .batteryPillBlock(percent, isCharging, _, warning, style):
+            batteryPillBlock(percent: percent, isCharging: isCharging, warning: warning, style: style)
+        case let .batteryIconOnlyBlock(percent, isCharging, externalConnected, warning, style):
+            Image(systemName: BatteryPowerSupport.menuBarSymbol(percent: percent,
+                                                                isCharging: isCharging,
+                                                                externalConnected: externalConnected))
+                .font(.system(size: style == .readable ? 17 : 15.5, weight: .regular))
+                .foregroundStyle(MenuBarRenderer.nsColor(for: warning).map { Color(nsColor: $0) } ?? .white)
+                .fixedSize(horizontal: true, vertical: true)
+        case let .dividerBlock(single):
+            HStack(spacing: 1.5) {
+                RoundedRectangle(cornerRadius: 0.9)
+                    .fill(Color.white)
+                    .frame(width: single ? 1.5 : 2.0, height: 13)
+                if !single {
+                    RoundedRectangle(cornerRadius: 0.9)
+                        .fill(Color.white)
+                        .frame(width: 2.0, height: 13)
+                }
+            }
+            .frame(height: 20)
         case let .dot(pressure):
             Circle()
                 .fill(dotColor(pressure))
                 .frame(width: stacked ? 5.5 : 7.5, height: stacked ? 5.5 : 7.5)
+        case let .blockSpacer(width):
+            Color.clear
+                .frame(width: width, height: 1)
         case .separator:
             Text("│")
                 .font(.system(size: MenuBarRenderer.statusFontSize(stacked: stacked),
@@ -226,6 +274,8 @@ struct MenuBarMetricsPreview: View {
                               design: .monospaced))
                 .foregroundStyle(.white.opacity(0.28))
                 .padding(.horizontal, 5)
+        case let .verticalOffset(offset, inner):
+            AnyView(segmentView(inner, stacked: stacked).offset(y: -offset))
         }
     }
 
@@ -235,9 +285,15 @@ struct MenuBarMetricsPreview: View {
                              style: MenuBarBlockStyle,
                              pressure: MemoryPressure?,
                              warning: BatteryWarning) -> some View {
-        VStack(spacing: -1) {
+        let typography = MenuBarTypography.current()
+        let labelBase: CGFloat = style == .readable ? 7.2 : 6.6
+        let valueBase: CGFloat = style == .readable ? 13 : 12
+        let spacing = typography.resolvedSwiftUILabelValueSpacing(labelBaseSize: labelBase,
+                                                                  valueBaseSize: valueBase,
+                                                                  blockHeight: style == .readable ? 23 : 21)
+        return VStack(spacing: spacing) {
             Text(label)
-                .font(.system(size: style == .readable ? 7.2 : 6.6, weight: .medium))
+                .font(typography.labelSwiftUIFont(baseSize: labelBase, baseWeight: .medium))
             HStack(spacing: pressure == nil || value.isEmpty ? 0 : 4) {
                 if let pressure {
                     Circle()
@@ -248,10 +304,11 @@ struct MenuBarMetricsPreview: View {
                 if !value.isEmpty {
                     Text(value)
                         .foregroundStyle(MenuBarRenderer.nsColor(for: warning).map { Color(nsColor: $0) } ?? .white)
-                        .font(.system(size: style == .readable ? 13 : 12,
-                                      weight: .semibold,
-                                      design: .monospaced))
-                        .frame(minWidth: metricValueMinWidth(minimumValue: minimumValue, style: style),
+                        .font(typography.valueSwiftUIFont(baseSize: style == .readable ? 13 : 12,
+                                                          baseWeight: .semibold,
+                                                          monospacedDefault: true))
+                        .monospacedDigit()
+                        .frame(minWidth: dynamicSpacing ? 0 : metricValueMinWidth(minimumValue: minimumValue, style: style),
                                alignment: .center)
                 }
             }
@@ -260,17 +317,153 @@ struct MenuBarMetricsPreview: View {
         .fixedSize(horizontal: true, vertical: true)
     }
 
+    private func cleanMetricBlock(label: String?,
+                                  value: String,
+                                  minimumValue: String,
+                                  style: MenuBarBlockStyle,
+                                  pressure: MemoryPressure?,
+                                  warning: BatteryWarning) -> some View {
+        let typography = MenuBarTypography.current()
+        let labelBase: CGFloat = style == .readable ? 7.8 : 7.4
+        let valueBase: CGFloat = label == nil ? 12.2 : (style == .readable ? 12.2 : 11.4)
+        let spacing = typography.resolvedSwiftUILabelValueSpacing(labelBaseSize: labelBase,
+                                                                  valueBaseSize: valueBase,
+                                                                  blockHeight: style == .readable ? 22 : 20)
+        return VStack(spacing: spacing) {
+            if let label {
+                Text(label)
+                    .font(typography.labelSwiftUIFont(baseSize: labelBase, baseWeight: .regular))
+            }
+            HStack(spacing: pressure == nil || value.isEmpty ? 0 : 3.5) {
+                if let pressure {
+                    Circle()
+                        .fill(dotColor(pressure))
+                        .frame(width: 4.8, height: 4.8)
+                }
+                if !value.isEmpty {
+                    Text(value)
+                        .foregroundStyle(MenuBarRenderer.nsColor(for: warning).map { Color(nsColor: $0) } ?? .white)
+                        .font(typography.valueSwiftUIFont(baseSize: label == nil ? 12.2 : (style == .readable ? 12.2 : 11.4),
+                                                          baseWeight: label == nil ? .medium : .regular))
+                        .monospacedDigit()
+                }
+            }
+        }
+        .foregroundStyle(.white)
+        .fixedSize(horizontal: true, vertical: true)
+    }
+
+    private func verticalLabelRateBlock(label: String?,
+                                        top: String,
+                                        bottom: String,
+                                        style: MenuBarBlockStyle) -> some View {
+        let typography = MenuBarTypography.current()
+        let gap: CGFloat = typography.labelValueSpacingAuto ? 3.0 : max(0.5, 3.0 + CGFloat(typography.labelValueSpacing))
+        let rateBase: CGFloat = style == .readable ? 9.8 : 9.2
+        let rowSpacing = typography.resolvedSwiftUILabelValueSpacing(labelBaseSize: rateBase,
+                                                                     valueBaseSize: rateBase,
+                                                                     blockHeight: style == .readable ? 22 : 20,
+                                                                     defaultSpacing: -0.8)
+        return HStack(spacing: gap) {
+            if let label, !label.isEmpty {
+                VStack(spacing: -1.6) {
+                    ForEach(Array(label.prefix(3).enumerated()), id: \.offset) { _, ch in
+                        Text(String(ch))
+                            .font(typography.labelSwiftUIFont(baseSize: style == .readable ? 6.2 : 5.8, baseWeight: .bold))
+                    }
+                }
+                .frame(width: 6.5)
+            }
+            VStack(alignment: .trailing, spacing: rowSpacing) {
+                Text(top).lineLimit(1)
+                Text(bottom).lineLimit(1)
+            }
+            .font(typography.rateSwiftUIFont(baseSize: rateBase,
+                                             baseWeight: .regular,
+                                             monospacedDefault: false))
+            .monospacedDigit()
+        }
+        .foregroundStyle(.white)
+        .frame(minHeight: style == .readable ? 22 : 20)
+        .fixedSize(horizontal: true, vertical: true)
+    }
+
+    private func batteryPillBlock(percent: Int,
+                                  isCharging: Bool,
+                                  warning: BatteryWarning,
+                                  style: MenuBarBlockStyle) -> some View {
+        let clamped = max(0, min(100, percent))
+        let pillWidth: CGFloat = clamped == 100 ? 29 : 25
+        let pillHeight: CGFloat = style == .readable ? 14.5 : 13.5
+        let fillColor = MenuBarRenderer.nsColor(for: warning).map { Color(nsColor: $0) } ?? .white
+        return HStack(spacing: 1.5) {
+            ZStack(alignment: .leading) {
+                RoundedRectangle(cornerRadius: 3.4, style: .continuous)
+                    .fill(fillColor.opacity(0.38))
+                RoundedRectangle(cornerRadius: 3.4, style: .continuous)
+                    .fill(fillColor)
+                    .frame(width: pillWidth * CGFloat(clamped) / 100.0)
+            }
+            .frame(width: pillWidth, height: pillHeight)
+            .clipShape(RoundedRectangle(cornerRadius: 3.4, style: .continuous))
+            .overlay {
+                Text("\(clamped)")
+                    .font(.system(size: clamped == 100 ? 9.0 : 10.2, weight: .bold))
+                    .monospacedDigit()
+                    .foregroundStyle(Color.black)
+            }
+            if isCharging {
+                Image(systemName: "bolt.fill")
+                    .font(.system(size: 9.5, weight: .bold))
+                    .foregroundStyle(fillColor)
+            }
+        }
+        .frame(height: style == .readable ? 22 : 20)
+        .fixedSize(horizontal: true, vertical: true)
+    }
+
+    /// The stacked rates as the menu bar draws them: each label in a fixed
+    /// column at the left edge, each value right-aligned.
+    private func rateBlock(rows: [(label: String, value: String)], style: MenuBarBlockStyle) -> some View {
+        let typography = MenuBarTypography.current()
+        let rateBase = MenuBarRenderer.networkBlockFontSize(style: style)
+        let rowSpacing = typography.resolvedSwiftUILabelValueSpacing(labelBaseSize: rateBase,
+                                                                     valueBaseSize: rateBase,
+                                                                     blockHeight: style == .readable ? 22 : 20,
+                                                                     defaultSpacing: -0.6)
+        return VStack(spacing: rowSpacing) {
+            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                HStack(spacing: dynamicSpacing ? 2 : 0) {
+                    Text(row.label)
+                    if !dynamicSpacing { Spacer(minLength: 0) }
+                    Text(row.value)
+                }
+                .lineLimit(1)
+            }
+        }
+        .padding(.horizontal, 0.5)
+        .font(typography.rateSwiftUIFont(baseSize: rateBase,
+                                         baseWeight: .semibold,
+                                         monospacedDefault: true))
+        .monospacedDigit()
+        .foregroundStyle(.white)
+        .frame(width: dynamicSpacing ? nil : MenuBarRenderer.rateBlockWidth(style: style),
+               alignment: .center)
+        .frame(minHeight: style == .readable ? 22 : 20)
+    }
+
     private func usageBarBlock(label: String,
                                fraction: Double?,
                                style: MenuBarBlockStyle,
                                pressure: MemoryPressure?) -> some View {
-        let size = MenuBarRenderer.usageBarSize(style: style, showsPressure: pressure != nil)
+        let spacing = MenuBarMetricSpacing.current
+        let size = MenuBarRenderer.usageBarSize(style: style, showsPressure: pressure != nil, spacing: spacing)
         let barWidth: CGFloat = style == .readable ? 10 : 9
         let barHeight: CGFloat = style == .readable ? 20 : 18
         let innerHeight = barHeight - 4.2
         let clamped = fraction.map(MenuBarUsageBarSupport.clampedFraction)
 
-        return HStack(spacing: 2) {
+        return HStack(spacing: (style == .dense && spacing == .compact) ? 1.5 : 2) {
             VStack(spacing: -1.8) {
                 ForEach(Array(label.prefix(3).enumerated()), id: \.offset) { _, character in
                     Text(String(character))

@@ -581,7 +581,7 @@ enum PointerInputFeatureTests {
                "launch, termination and mounted-volume changes refresh registered web handlers")
         suite.expect(MouseNavigationSupport.shouldRefreshWebHandlers(
             isApplicationActivation: true, activatedPID: 41, ownPID: 41),
-               "activating Vorssaint refreshes registered web handlers")
+               "activating Noctier refreshes registered web handlers")
         suite.expect(!MouseNavigationSupport.shouldRefreshWebHandlers(
             isApplicationActivation: true, activatedPID: 42, ownPID: 41),
                "activating another app does not repeat the handler lookup")
@@ -874,7 +874,7 @@ enum PointerInputFeatureTests {
                                                              stringFor: { _ in nil })
         suite.expect(!uninstalledInverter.invertVertical && !uninstalledInverter.invertHorizontal,
                "an uninstalled inverter flips nothing even with its switches left on")
-        let linearName = "com.vorssaint.tests.linear-lines.\(UUID().uuidString)"
+        let linearName = "com.noctier.tests.linear-lines.\(UUID().uuidString)"
         let linearDefaults = UserDefaults(suiteName: linearName)!
         defer { linearDefaults.removePersistentDomain(forName: linearName) }
         var exceptionChecks = 0
@@ -1963,6 +1963,62 @@ enum PointerInputFeatureTests {
         suite.expect(CutPasteProgressSupport.displayPosition(completed: 5, total: 5) == 5,
                "the counter never runs past the batch size")
 
+        // The cut HUD can be dragged and remembers where it was left.
+
+        let hudSize = CGSize(width: 286, height: 164)
+        let hudScreens = [
+            CGRect(x: 0, y: 0, width: 1440, height: 875),
+            CGRect(x: 1440, y: 0, width: 1920, height: 1050),
+            CGRect(x: -300, y: -200, width: 2560, height: 1415),
+        ]
+        for visible in hudScreens {
+            let opening = CutPastePanelSupport.origin(size: hudSize, in: visible, offset: .zero)
+            suite.expect(opening == CGPoint(x: visible.midX - hudSize.width / 2,
+                                            y: visible.maxY - 14 - hudSize.height),
+                         "with no saved offset the cut HUD opens top-center 14 pt below the menu bar")
+            let moved = CutPastePanelSupport.origin(size: hudSize, in: visible,
+                                                    offset: CGSize(width: -120, height: -40))
+            suite.expect(moved == CGPoint(x: opening.x - 120, y: opening.y - 40),
+                         "a saved offset moves the cut HUD by the same amount on any screen")
+            let roundTrip = CutPastePanelSupport.offset(origin: moved, size: hudSize, in: visible)
+            suite.expect(roundTrip == CGSize(width: -120, height: -40),
+                         "where the HUD was left reads back as the offset from its default spot")
+            for offset in [CGSize(width: -10_000, height: 10_000),
+                           CGSize(width: 10_000, height: -10_000)] {
+                let origin = CutPastePanelSupport.origin(size: hudSize, in: visible, offset: offset)
+                let frame = CGRect(origin: origin, size: hudSize)
+                suite.expect(visible.insetBy(dx: 8, dy: 8).contains(frame),
+                             "a saved offset can never strand the cut HUD outside the visible frame")
+            }
+            let topCenter = CGPoint(x: visible.midX - 90, y: visible.maxY - 120)
+            let grownSize = CGSize(width: hudSize.width, height: hudSize.height + 90)
+            let grown = CutPastePanelSupport.clampedOrigin(topCenter: topCenter, size: grownSize,
+                                                           in: visible)
+            suite.expect(grown.x == topCenter.x - hudSize.width / 2
+                         && grown.y + grownSize.height == topCenter.y,
+                         "when the card grows, its top-center stays where the person put it")
+        }
+        let oversized = CutPastePanelSupport.clampedOrigin(topCenter: .zero,
+                                                           size: CGSize(width: 400, height: 2000),
+                                                           in: hudScreens[0])
+        suite.expect(oversized == CGPoint(x: 8, y: 8),
+                     "a card taller than the screen pins to the margin instead of inverting its range")
+        suite.expect(CutPastePanelSupport.decodeOffset("") == .zero
+                && CutPastePanelSupport.decodeOffset("nonsense") == .zero
+                && CutPastePanelSupport.decodeOffset("12,abc") == .zero
+                && CutPastePanelSupport.decodeOffset("nan,4") == .zero,
+               "missing or unreadable saved offsets fall back to the default spot")
+        suite.expect(CutPastePanelSupport.decodeOffset("-120.5,40") == CGSize(width: -120.5, height: 40),
+               "a saved offset keeps its position")
+        suite.expect(CutPastePanelSupport.encodeOffset(CGSize(width: -120.4, height: 39.6)) == "-120,40",
+               "saved offsets are rounded to whole points")
+        suite.expect(CutPastePanelSupport.encodeOffset(.zero) == ""
+                && CutPastePanelSupport.encodeOffset(CGSize(width: 0.2, height: -0.2)) == "",
+               "the default spot stores no offset, so a reset leaves nothing behind")
+        suite.expect(Defaults.registeredDefaults[DefaultsKey.finderCutPasteHUDPositionOffset] as? String == ""
+                && SettingsBackupSupport.exportKeys().contains(DefaultsKey.finderCutPasteHUDPositionOffset),
+               "the cut HUD position starts at its default spot and travels with settings backup")
+
         suite.expect(CutPastePrivilegeSupport.needsPrivileges(
             NSError(domain: NSCocoaErrorDomain, code: NSFileWriteNoPermissionError)),
                "a destination the account cannot write is worth handing to Finder")
@@ -1986,6 +2042,17 @@ enum PointerInputFeatureTests {
 
         // Finder Cut & Paste follows the keyboard layout (issue #4683).
         typealias CutPasteKeys = FinderCutPasteKeySupport
+        func shortcut(_ key: Int, _ flags: CGEventFlags) -> CutPasteKeys.Command? {
+            CutPasteKeys.command(forKeyCode: Int64(key), flags: flags, label: { _ in nil })
+        }
+        suite.expect(shortcut(kVK_ANSI_X, .maskCommand) == .cut, "⌘X cuts in Finder")
+        suite.expect(shortcut(kVK_ANSI_X, [.maskCommand, .maskShift]) == nil,
+                     "⇧⌘X stays available to global shortcuts")
+        suite.expect(shortcut(kVK_ANSI_C, [.maskCommand, .maskShift]) == nil,
+                     "⇧⌘C leaves cut marks alone")
+        suite.expect(shortcut(kVK_ANSI_V, [.maskCommand, .maskShift]) == nil,
+                     "⇧⌘V does not move cut files or paste an image")
+
         if let dvorak = testLayoutData(for: "com.apple.keylayout.Dvorak"),
            let dvorakCommand = testLayoutData(for: "com.apple.keylayout.DVORAK-QWERTYCMD"),
            let us = testLayoutData(for: "com.apple.keylayout.US"),
@@ -2088,6 +2155,69 @@ enum PointerInputFeatureTests {
         } catch {
             suite.expect(false, "protected-folder move fixtures: \(error)")
         }
+
+        // A cut made while another move is still running keeps that move.
+
+        typealias CutQueue = CutPasteQueueSupport
+        suite.expect(CutQueue.pasteAction(hasReadyCut: true, readyChangeCount: 50,
+                                          inFlightChangeCounts: [], pasteboardChangeCount: 50,
+                                          canPasteImage: false) == .moveReadyCut,
+               "⌘V on the ready cut queues its move")
+        suite.expect(CutQueue.pasteAction(hasReadyCut: true, readyChangeCount: 70,
+                                          inFlightChangeCounts: [50], pasteboardChangeCount: 70,
+                                          canPasteImage: false) == .moveReadyCut,
+               "a cut made during a move pastes as its own move behind the running one")
+        suite.expect(CutQueue.pasteAction(hasReadyCut: false, readyChangeCount: 0,
+                                          inFlightChangeCounts: [50], pasteboardChangeCount: 50,
+                                          canPasteImage: false) == .ignoreInFlightMove
+                && CutQueue.pasteAction(hasReadyCut: false, readyChangeCount: 0,
+                                        inFlightChangeCounts: [50, 70], pasteboardChangeCount: 70,
+                                        canPasteImage: false) == .ignoreInFlightMove,
+               "a move's own pasteboard is swallowed instead of reaching Finder while it copies or waits its turn")
+        suite.expect(CutQueue.pasteAction(hasReadyCut: false, readyChangeCount: 0,
+                                          inFlightChangeCounts: [50], pasteboardChangeCount: 70,
+                                          canPasteImage: false) == .passThrough,
+               "after another copy replaces the clipboard, ⌘V is Finder's again while the move goes on")
+        suite.expect(CutQueue.pasteAction(hasReadyCut: false, readyChangeCount: 0,
+                                          inFlightChangeCounts: [], pasteboardChangeCount: 50,
+                                          canPasteImage: false) == .passThrough,
+               "with no cut waiting and no move running, ⌘V stays Finder's")
+        suite.expect(CutQueue.pasteAction(hasReadyCut: true, readyChangeCount: 50,
+                                          inFlightChangeCounts: [], pasteboardChangeCount: 60,
+                                          canPasteImage: false) == .clearSupersededCut,
+               "a newer copy drops the ready cut and still reaches Finder as a normal paste")
+        suite.expect(CutQueue.pasteAction(hasReadyCut: true, readyChangeCount: 50,
+                                          inFlightChangeCounts: [40], pasteboardChangeCount: 60,
+                                          canPasteImage: true) == .pasteImage(clearReadyCut: true)
+                && CutQueue.pasteAction(hasReadyCut: false, readyChangeCount: 0,
+                                        inFlightChangeCounts: [], pasteboardChangeCount: 60,
+                                        canPasteImage: true) == .pasteImage(clearReadyCut: false),
+               "pasting a copied image still drops a superseded cut and leaves a running move alone")
+
+        suite.expect(CutQueue.stillCutOutcome(stillCutCount: 2, matchedCount: 2,
+                                              pasteboardOwnedByJob: true,
+                                              hasNewerReadyCut: false)
+                == CutQueue.StillCutOutcome(restore: true, failed: 0),
+               "items Finder left behind return to the ready cut while its pasteboard is still held")
+        suite.expect(CutQueue.stillCutOutcome(stillCutCount: 2, matchedCount: 2,
+                                              pasteboardOwnedByJob: false,
+                                              hasNewerReadyCut: true)
+                == CutQueue.StillCutOutcome(restore: false, failed: 2),
+               "a newer cut owns the card, so canceled leftovers are reported failed without clobbering it")
+        suite.expect(CutQueue.stillCutOutcome(stillCutCount: 2, matchedCount: 2,
+                                              pasteboardOwnedByJob: true,
+                                              hasNewerReadyCut: true)
+                == CutQueue.StillCutOutcome(restore: false, failed: 2)
+                && CutQueue.stillCutOutcome(stillCutCount: 2, matchedCount: 1,
+                                            pasteboardOwnedByJob: true,
+                                            hasNewerReadyCut: false)
+                == CutQueue.StillCutOutcome(restore: false, failed: 2),
+               "leftovers are never restored over another ready cut or when some cannot be matched")
+        suite.expect(CutQueue.stillCutOutcome(stillCutCount: 0, matchedCount: 0,
+                                              pasteboardOwnedByJob: true,
+                                              hasNewerReadyCut: false)
+                == CutQueue.StillCutOutcome(restore: false, failed: 0),
+               "a move with no canceled leftovers restores nothing and reports nothing extra")
 
         // MARK: Paste copied image as file (issue #429)
 
@@ -3038,7 +3168,7 @@ enum PointerInputFeatureTests {
                 ),
                "a stop or replaced event tap invalidates a queued Super key mapping")
         let token = UUID()
-        let arguments = ["Vorssaint", SuperKeyMappingGuard.cleanupArgument]
+        let arguments = ["Noctier", SuperKeyMappingGuard.cleanupArgument]
         let request = SuperKeyMappingGuard.cleanupRequest(in: arguments + ["rightCommand", token.uuidString])
         suite.expect(request?.source == .rightCommand && request?.token == token
                 && SuperKeyMappingGuard.cleanupRequest(in: arguments + ["capsLock"]) == nil
@@ -4539,6 +4669,12 @@ enum PointerInputFeatureTests {
         suite.expect(!QuitProtectionSupport.usesNativeQuitRequest(
                     for: .close, bundleIdentifier: "com.apple.ScreenSharing"),
                "close stays a window shortcut in a remote screen")
+        suite.expect(!QuitProtectionSupport.usesNativeQuitRequest(
+                    for: .quit, bundleIdentifier: Defaults.finderBundleIdentifier)
+                && !QuitProtectionSupport.usesNativeQuitRequest(
+                    for: .quit, bundleIdentifier: Defaults.finderBundleIdentifier,
+                    confirmedWithExtraModifier: true),
+               "Finder never uses native terminate requests from quit confirmation")
 
         suite.expect(QuitProtectionSupport.scopeAllows(.all, bundleIdentifier: nil, exceptions: []),
                "all-app scope protects even an app without a bundle identifier")
@@ -4558,6 +4694,28 @@ enum PointerInputFeatureTests {
                                                  bundleIdentifier: "com.example.other",
                                                  exceptions: ["com.example.editor"]),
                "all-except scope protects an unselected bundle")
+        suite.expect(!QuitProtectionSupport.protects(shortcut: .quit,
+                                                     scope: .all,
+                                                     bundleIdentifier: Defaults.finderBundleIdentifier,
+                                                     exceptions: [])
+                && !QuitProtectionSupport.protects(shortcut: .quit,
+                                                   scope: .selectedOnly,
+                                                   bundleIdentifier: Defaults.finderBundleIdentifier,
+                                                   exceptions: [Defaults.finderBundleIdentifier])
+                && !QuitProtectionSupport.protects(shortcut: .quit,
+                                                   scope: .allExceptSelected,
+                                                   bundleIdentifier: Defaults.finderBundleIdentifier,
+                                                   exceptions: []),
+               "Command-Q protection excludes Finder across every scope")
+        suite.expect(QuitProtectionSupport.protects(shortcut: .close,
+                                                    scope: .all,
+                                                    bundleIdentifier: Defaults.finderBundleIdentifier,
+                                                    exceptions: [])
+                && QuitProtectionSupport.protects(shortcut: .quit,
+                                                  scope: .all,
+                                                  bundleIdentifier: "com.example.editor",
+                                                  exceptions: []),
+               "Command-W still protects Finder windows and Command-Q still protects ordinary apps")
 
         let commandTab = GlobalShortcut(keyCode: 48, modifiers: [.command])
         let commandShiftTab = GlobalShortcut(keyCode: 48, modifiers: [.command, .shift])
@@ -4573,7 +4731,7 @@ enum PointerInputFeatureTests {
         suite.expect(!QuitProtectionSupport.opensNativeSwitcher(keyCode: 48, flags: .maskCommand, entries: [
                     LiveSystemShortcut(id: 1, shortcut: commandTab, enabled: false),
                 ]),
-               "⌘Tab with the system row off, as the App Switcher's take-over leaves it, opens Vorssaint's switcher only")
+               "⌘Tab with the system row off, as the App Switcher's take-over leaves it, opens Noctier's switcher only")
         suite.expect(QuitProtectionSupport.opensNativeSwitcher(keyCode: 50, flags: .maskCommand, entries: [
                     LiveSystemShortcut(id: 1, shortcut: GlobalShortcut(keyCode: 50, modifiers: [.command]),
                                        enabled: true),
@@ -4889,7 +5047,10 @@ enum MiddleClickTrackpadContract {
     }
 
     class PanelFixture {
-        struct Localizer { let s = Strings.enUS }
+        struct Localizer {
+            let language = AppLanguage.enUS
+            let s = Strings.enUS
+        }
         struct PermissionState { var accessibility = true }
         final class MiddleClickState {
             var touchDeviceMissing = false

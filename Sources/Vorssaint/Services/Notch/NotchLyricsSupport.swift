@@ -33,6 +33,37 @@ struct NotchLyrics: Equatable {
     let lines: [NotchLyricLine]
     let plain: String
     let instrumental: Bool
+    /// Arabic, Hebrew, Persian, Urdu and every other right-to-left script
+    /// read from the right whatever the app's own language. Decided once for
+    /// the whole song, by whether its right-to-left letters outnumber the
+    /// rest, so a verse opening with a Latin word keeps the song's edge
+    /// instead of flipping sides mid-song. Counting letters needs no language
+    /// guess, which short verses and less common scripts would defeat.
+    let readsRightToLeft: Bool
+
+    init(lines: [NotchLyricLine], plain: String, instrumental: Bool) {
+        self.lines = lines
+        self.plain = plain
+        self.instrumental = instrumental
+        // The timed verses are what the island shows whenever there are any;
+        // a plain text beside them can be a transliteration.
+        let text = lines.isEmpty ? plain : lines.map(\.text).joined(separator: "\n")
+        var balance = 0
+        for scalar in text.unicodeScalars where scalar.properties.isAlphabetic {
+            balance += Self.isRightToLeft(scalar) ? 1 : -1
+        }
+        readsRightToLeft = balance > 0
+    }
+
+    /// Unicode's right-to-left blocks: Hebrew through Arabic Extended-A
+    /// (Arabic, Syriac, Thaana, N'Ko, Samaritan, Mandaic), their presentation
+    /// forms, and the right-to-left scripts of the supplementary planes.
+    private static func isRightToLeft(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0x0590...0x08FF, 0xFB1D...0xFDFF, 0xFE70...0xFEFF, 0x10800...0x10FFF, 0x1E800...0x1EFFF: return true
+        default: return false
+        }
+    }
 
     /// Highlighting changes only at lyric boundaries. Rebuild this schedule
     /// when playback or the user's offset changes, with no clock while paused.
@@ -99,6 +130,32 @@ struct NotchLyricsMemory {
 
     mutating func resetOffset() { offset = 0 }
     mutating func clear() { self = Self() }
+}
+
+/// Parses artist credits shared by lyrics matching and Now Playing display.
+/// Separators are only used to split credits for lookup and deduplication;
+/// display keeps the original artist text verbatim.
+enum ArtistCredits {
+    private static let separatorRegex = try? NSRegularExpression(
+        pattern: #"[,;，、]|\s+[/&•]\s+|\s+(?:feat\.?|ft\.?|featuring)\s+"#, options: .caseInsensitive)
+    private static let featuredRegex = try? NSRegularExpression(
+        pattern: #"[\(\[]\s*(?:feat\.?|ft\.?|featuring)\s+([^\)\]]+)[\)\]]"#, options: .caseInsensitive)
+
+    static func names(in text: String) -> [String] {
+        let separated = separatorRegex?.stringByReplacingMatches(
+            in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "\n") ?? text
+        return separated.components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+    }
+
+    static func featuredNames(in title: String) -> [String] {
+        guard let regex = featuredRegex else { return [] }
+        return regex.matches(in: title, range: NSRange(title.startIndex..., in: title)).flatMap { match -> [String] in
+            guard let range = Range(match.range(at: 1), in: title) else { return [] }
+            return names(in: String(title[range]))
+        }
+    }
 }
 
 /// A server-side lookup failure may still have working search results. Network
@@ -290,12 +347,7 @@ enum NotchLyricsSupport {
     }
 
     private static func featuredNames(_ title: String) -> [String] {
-        let pattern = #"[\(\[]\s*(?:feat\.?|ft\.?|featuring)\s+([^\)\]]+)[\)\]]"#
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) else { return [] }
-        return regex.matches(in: title, range: NSRange(title.startIndex..., in: title)).flatMap { match -> [String] in
-            guard let range = Range(match.range(at: 1), in: title) else { return [] }
-            return artistNames(String(title[range]))
-        }
+        ArtistCredits.featuredNames(in: title).map(stripGroupPrefix)
     }
 
     private static func titlesMatch(_ title: String, _ track: NotchMusicIdentity) -> Bool {
@@ -352,13 +404,12 @@ enum NotchLyricsSupport {
     }
 
     private static func artistNames(_ text: String) -> [String] {
-        let separated = text.replacingOccurrences(
-            of: #"[,;，、]|\s+[/&•]\s+|\s+(?:feat\.?|ft\.?|featuring)\s+"#,
-            with: "\n", options: [.regularExpression, .caseInsensitive])
-        return separated.components(separatedBy: "\n").map {
-            $0.trimmingCharacters(in: .whitespacesAndNewlines)
-                .replacingOccurrences(of: #"^группа\s+"#, with: "", options: [.regularExpression, .caseInsensitive])
-        }.filter { !$0.isEmpty }
+        ArtistCredits.names(in: text).map(stripGroupPrefix).filter { !$0.isEmpty }
+    }
+
+    private static func stripGroupPrefix(_ name: String) -> String {
+        name.replacingOccurrences(of: #"^группа\s+"#, with: "", options: [.regularExpression, .caseInsensitive])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// Catalog credits may omit contributors or reorder known names, but

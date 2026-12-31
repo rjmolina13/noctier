@@ -3,7 +3,9 @@
 
 import AppKit
 import Carbon.HIToolbox
+import ImageIO
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// How the history window shows its entries: a list in a window that keeps
 /// the size the user gives it, or a shelf of cards along the bottom of the
@@ -416,7 +418,9 @@ struct ClipboardHistoryEntry: Codable, Equatable, Identifiable {
     func contentSearchText(imageLabel: String) -> String {
         switch kind {
         case .text: return text
-        case .image: return "\(imageLabel) png \(imageDimensionsLabel)"
+        case .image:
+            let format = imageFile.map { ClipboardHistoryImageSupport.isSVGFileName($0) ? "svg" : "png" } ?? "png"
+            return "\(imageLabel) \(format) \(imageDimensionsLabel)"
         case .files:
             let names = fileNames.joined(separator: " ")
             let hasImage = filePaths.contains { ClipboardHistoryImageSupport.isImageFileName($0) }
@@ -445,6 +449,30 @@ struct ClipboardHistoryEntry: Codable, Equatable, Identifiable {
         imageHeight = try container.decodeIfPresent(Int.self, forKey: .imageHeight)
         sourceBundleID = try container.decodeIfPresent(String.self, forKey: .sourceBundleID)
         note = try container.decodeIfPresent(String.self, forKey: .note)
+    }
+}
+
+/// A saved entry this build cannot read. It stays in the history file, and
+/// its image on disk, until a build that can read it opens the history or the
+/// person clears it.
+struct ClipboardUnreadableEntry {
+    let data: Data
+    let imageFile: String?
+    let isPinned: Bool
+
+    /// `retentionDays` applies here too: an unpinned entry past it is dropped.
+    static func entries(in history: Data, retentionDays: Int, now: Date = Date()) -> [Self] {
+        SavedList.unreadable(ClipboardHistoryEntry.self, in: history).compactMap { raw in
+            guard let fields = raw as? [String: Any],
+                  let data = try? JSONSerialization.data(withJSONObject: fields) else { return nil }
+            let isPinned = fields["pinnedAt"] is Double
+            if retentionDays > 0, !isPinned {
+                guard let copiedAt = fields["copiedAt"] as? Double,
+                      now.timeIntervalSinceReferenceDate - copiedAt <= Double(retentionDays) * 86_400
+                else { return nil }
+            }
+            return Self(data: data, imageFile: fields["imageFile"] as? String, isPinned: isPinned)
+        }
     }
 }
 
@@ -600,7 +628,9 @@ enum ClipboardHistoryEditing {
     /// launch would reject. JSON escaping can make stored data much larger
     /// than the raw UTF-8 text budget, so the encoded bound must be enforced
     /// on the actual bytes rather than estimated from the strings.
+    /// `unreadable` entries follow the readable ones, in whatever room is left.
     static func encodedHistory(_ entries: [ClipboardHistoryEntry],
+                               unreadable: [ClipboardUnreadableEntry] = [],
                                byteLimit: Int = maxEncodedHistoryBytes) -> EncodedHistory? {
         guard byteLimit >= 2 else { return nil }
         let encoder = JSONEncoder()
@@ -614,6 +644,9 @@ enum ClipboardHistoryEditing {
             guard budget.reserve(encoded.count) else { continue }
             retained.append(entry)
             encodedEntries.append(encoded)
+        }
+        for entry in unreadable where budget.reserve(entry.data.count) {
+            encodedEntries.append(entry.data)
         }
 
         var data = Data(capacity: budget.size)
@@ -1297,6 +1330,9 @@ extension NSPasteboard.PasteboardType {
     /// Added by the system to a copy that arrived from another device over
     /// Universal Clipboard, which no app on this Mac made.
     static let remoteClipboard = NSPasteboard.PasteboardType("com.apple.is-remote-clipboard")
+    /// Vector SVG data placed on the pasteboard by design tools and browsers.
+    static let svgImage = NSPasteboard.PasteboardType(UTType.svg.identifier)
+    static let svgXML = NSPasteboard.PasteboardType("image/svg+xml")
 }
 
 extension NSPasteboard {
@@ -1415,6 +1451,42 @@ enum ClipboardHistoryImageSupport {
               !name.isEmpty, (name as NSString).lastPathComponent == name
         else { return nil }
         return NSImage(contentsOf: directory.appendingPathComponent(name))
+    }
+
+    static func isSVGFileName(_ name: String) -> Bool {
+        (name as NSString).pathExtension.lowercased() == "svg"
+    }
+
+    static func svgDimensions(from data: Data) -> (width: Int, height: Int)? {
+        if let source = CGImageSourceCreateWithData(data as CFData, nil),
+           CGImageSourceGetCount(source) > 0 {
+            return nil
+        }
+        return svgDimensions(from: NSImage(data: data))
+    }
+
+    static func svgDimensions(at url: URL) -> (width: Int, height: Int)? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return svgDimensions(from: data)
+    }
+
+    private static func svgDimensions(from image: NSImage?) -> (width: Int, height: Int)? {
+        guard let size = image?.size,
+              size.width > 0, size.height > 0,
+              size.width.isFinite, size.height.isFinite
+        else { return nil }
+        return (max(1, Int(ceil(size.width))), max(1, Int(ceil(size.height))))
+    }
+
+    private static let maxSVGFallbackPixelSize: CGFloat = 4_096
+
+    static func svgRasterizedRepresentations(from data: Data) -> (png: Data?, tiff: Data?)? {
+        guard let thumbnail = Downsampler.svgThumbnail(
+            from: data, maxPixelSize: maxSVGFallbackPixelSize, allowUpscale: false
+        ) else { return nil }
+        let rep = NSBitmapImageRep(cgImage: thumbnail.cgImage)
+        return (rep.representation(using: .png, properties: [:]),
+                rep.representation(using: .tiff, properties: [:]))
     }
 
     static let imageExtensions: Set<String> = [

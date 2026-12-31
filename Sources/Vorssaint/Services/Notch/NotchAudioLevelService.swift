@@ -213,8 +213,8 @@ private enum NotchAudioLevelListeners {
 /// starting a device can block for as long as a Bluetooth or USB device takes
 /// to reconnect, and the island must never wait on that.
 private final class NotchAudioLevelReader {
-    private let queue = DispatchQueue(label: "com.vorssaint.notch-audio-levels", qos: .utility)
-    private static let teardownQueue = DispatchQueue(label: "com.vorssaint.notch-audio-levels.teardown", qos: .utility)
+    private let queue = DispatchQueue(label: "com.noctier.notch-audio-levels", qos: .utility)
+    private static let teardownQueue = DispatchQueue(label: "com.noctier.notch-audio-levels.teardown", qos: .utility)
     private let pid: pid_t
     private let onLevels: ([Double]) -> Void
     private let onSilence: () -> Void
@@ -227,12 +227,15 @@ private final class NotchAudioLevelReader {
     private var tapChannels = 2
     private var aggregateID = AudioObjectID(0)
     private var ioProc: AudioDeviceIOProcID?
+    private var silenceWatch = NotchAudioLevelSupport.SilenceWatch()
     private var timer: DispatchSourceTimer?
     private var analyzer: NotchAudioAnalyzer?
     private var smoother = NotchAudioLevelSupport.Smoother()
     private var samples: [Float] = []
     private var hostDeviceUID: String?
     private var sampleRate: Double = 0
+    /// Samples between the newest one heard and the ones the bars show.
+    private var heldSamples = 0
     private var tapped: [AudioObjectID] = []
     /// What the tap's mixdown took from the player's sound, given back before
     /// the analysis. See `followLevel`.
@@ -292,7 +295,7 @@ private final class NotchAudioLevelReader {
         tapped = objects
         var tapID = AudioObjectID(0)
         guard let uuid = createPrivateAudioTap(.stereoMixdown, processes: objects as [NSNumber], deviceUID: nil,
-                                               name: "Vorssaint Island Levels", muteBehavior: .unmuted, id: &tapID)
+                                               name: "Noctier Island Levels", muteBehavior: .unmuted, id: &tapID)
         else { return false }
         self.tapID = tapID
         tapUID = uuid.uuidString
@@ -327,25 +330,45 @@ private final class NotchAudioLevelReader {
         levelWatch = nil
     }
 
+    /// The tap is read on its own first. An aggregate that holds the output
+    /// device delivers the tap only as that device plays it, which on
+    /// wireless headphones is too late for the bars to be drawn in time.
+    /// Reading it early lets them wait exactly as long as they should. The
+    /// device's own clock is the fallback, both when the tap cannot run alone
+    /// and when an output is so late that the ring cannot hold the wait.
     private func buildPipeline() -> Bool {
-        guard aggregateID == 0, tapID != 0, let hostUID = Self.hostDeviceUID() else { return false }
-        let aggregate: [String: Any] = [
-            kAudioAggregateDeviceNameKey: "Vorssaint Island Levels",
+        guard let hostUID = Self.hostDeviceUID() else { return false }
+        let hold = NotchAudioLevelSupport.holdBack(outputLatency: Self.outputLatency())
+        return buildPipeline(hostUID: hostUID, alone: true, hold: hold)
+            || buildPipeline(hostUID: hostUID, alone: false, hold: 0)
+    }
+
+    private func buildPipeline(hostUID: String, alone: Bool, hold: TimeInterval) -> Bool {
+        guard aggregateID == 0, tapID != 0 else { return false }
+        var aggregate: [String: Any] = [
+            kAudioAggregateDeviceNameKey: "Noctier Island Levels",
             kAudioAggregateDeviceUIDKey: UUID().uuidString,
             kAudioAggregateDeviceIsPrivateKey: true,
-            kAudioAggregateDeviceMainSubDeviceKey: hostUID,
-            kAudioAggregateDeviceSubDeviceListKey: [[kAudioSubDeviceUIDKey: hostUID]],
             kAudioAggregateDeviceTapListKey: [[
                 kAudioSubTapUIDKey: tapUID,
                 kAudioSubTapDriftCompensationKey: true,
             ]],
             kAudioAggregateDeviceTapAutoStartKey: true,
         ]
+        if !alone {
+            aggregate[kAudioAggregateDeviceMainSubDeviceKey] = hostUID
+            aggregate[kAudioAggregateDeviceSubDeviceListKey] = [[kAudioSubDeviceUIDKey: hostUID]]
+        }
         var aggregateID = AudioObjectID(0)
         guard AudioHardwareCreateAggregateDevice(aggregate as CFDictionary, &aggregateID) == noErr,
               aggregateID != 0 else { return false }
         let sampleRate = Self.nominalSampleRate(of: aggregateID)
         guard let analyzer = NotchAudioAnalyzer(sampleRate: sampleRate) else {
+            Self.destroy(aggregateID: aggregateID, ioProc: nil, tapID: 0)
+            return false
+        }
+        let heldSamples = Int((hold * sampleRate).rounded())
+        guard heldSamples + analyzer.size <= ring.capacity else {
             Self.destroy(aggregateID: aggregateID, ioProc: nil, tapID: 0)
             return false
         }
@@ -355,6 +378,7 @@ private final class NotchAudioLevelReader {
         let channels = tapChannels
         var ioProc: AudioDeviceIOProcID?
         let created = AudioDeviceCreateIOProcIDWithBlock(&ioProc, aggregateID, nil) { _, input, _, output, _ in
+            ring.countCallback()
             // The device beneath the aggregate would otherwise play whatever
             // this memory last held.
             MixerRender.silence(UnsafeMutableAudioBufferListPointer(output))
@@ -368,9 +392,13 @@ private final class NotchAudioLevelReader {
         }
         self.aggregateID = aggregateID
         self.ioProc = ioProc
+        // A new device waits for the player by itself, so what was known of
+        // the last one is void.
+        silenceWatch = NotchAudioLevelSupport.SilenceWatch()
         self.analyzer = analyzer
         self.hostDeviceUID = hostUID
         self.sampleRate = sampleRate
+        self.heldSamples = heldSamples
         samples = [Float](repeating: 0, count: analyzer.size)
         watchSampleRate(of: aggregateID)
         return true
@@ -392,6 +420,14 @@ private final class NotchAudioLevelReader {
         guard aggregateID != 0 else { return }
         if let ioProc { AudioDeviceStop(aggregateID, ioProc) }
         Self.destroy(aggregateID: aggregateID, ioProc: ioProc, tapID: 0)
+    }
+
+    /// Stops capturing a player that went silent. The tap stays, so the
+    /// player's next sound starts it again by itself.
+    private func rest() {
+        guard let ioProc, aggregateID != 0 else { return }
+        AudioDeviceStop(aggregateID, ioProc)
+        if AudioDeviceStart(aggregateID, ioProc) != noErr { release(reporting: onUnavailable) }
     }
 
     /// Gives everything back for good, optionally saying why. The tap goes
@@ -552,7 +588,14 @@ private final class NotchAudioLevelReader {
             }
             return
         }
-        guard ring.latest(into: &samples) else { return }
+        switch silenceWatch.step(hasSound: ring.takeSound(gain: levelCompensation), callbacks: ring.callbacks,
+                                 now: ProcessInfo.processInfo.systemUptime) {
+        case .listen: break
+        case .rest: rest(); return
+        case .resting: return
+        case .giveUp: release(reporting: onSilence); return
+        }
+        guard ring.latest(into: &samples, heldBack: heldSamples) else { return }
         if levelCompensation > 1 {
             var gain = levelCompensation
             samples.withUnsafeMutableBufferPointer { buffer in
@@ -630,6 +673,20 @@ private final class NotchAudioLevelReader {
         return sampleRate
     }
 
+    /// How long the default output takes to play a sound, as it reports it.
+    private static func outputLatency() -> TimeInterval {
+        var device = AudioObjectID(0)
+        guard read(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultOutputDevice, &device),
+              device != 0 else { return 0 }
+        var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyLatency,
+                                                 mScope: kAudioObjectPropertyScopeOutput,
+                                                 mElement: kAudioObjectPropertyElementMain)
+        var frames: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &frames) == noErr else { return 0 }
+        return Double(frames) / nominalSampleRate(of: device)
+    }
+
     private static func hostDeviceUID() -> String? {
         var defaultDevice = AudioObjectID(0)
         guard read(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultOutputDevice, &defaultDevice),
@@ -648,8 +705,15 @@ private final class NotchAudioRing {
     private var head = 0
     private var filled = 0
     private var peak: Float = 0
+    private var recentPeak: Float = 0
     private var heard = false
-    private let capacity: Int
+    let capacity: Int
+    private var callbackCount: Int64 = 0
+
+    /// Every callback counts, with or without a buffer to write: it tells
+    /// whether the capture is running at all.
+    func countCallback() { _ = OSAtomicIncrement64Barrier(&callbackCount) }
+    var callbacks: UInt64 { UInt64(bitPattern: OSAtomicAdd64Barrier(0, &callbackCount)) }
 
     /// Whether any sample so far, turned up by `gain`, carried sound rather
     /// than digital silence. The gain is what the tap's mixdown took, so a
@@ -660,6 +724,14 @@ private final class NotchAudioRing {
         defer { lock.unlock() }
         if peak * gain > 0.001 { heard = true }
         return heard
+    }
+
+    /// Whether sound arrived since this was last asked, by the same measure.
+    func takeSound(gain: Float) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        defer { recentPeak = 0 }
+        return recentPeak * gain > 0.001
     }
 
     init(capacity: Int) {
@@ -685,16 +757,17 @@ private final class NotchAudioRing {
         }
         filled = min(capacity, filled + frames)
         peak = max(peak, loudest)
+        recentPeak = max(recentPeak, loudest)
     }
 
-    /// The most recent `output.count` samples, oldest first. False until
-    /// that many have arrived.
-    func latest(into output: inout [Float]) -> Bool {
+    /// `output.count` samples ending `heldBack` samples before the most
+    /// recent, oldest first. False until that many have arrived.
+    func latest(into output: inout [Float], heldBack: Int = 0) -> Bool {
         lock.lock()
         defer { lock.unlock() }
         let count = output.count
-        guard count > 0, count <= capacity, filled >= count else { return false }
-        var index = (head - count + capacity) % capacity
+        guard count > 0, heldBack >= 0, count + heldBack <= capacity, filled >= count + heldBack else { return false }
+        var index = (head - count - heldBack + capacity) % capacity
         for position in 0..<count {
             output[position] = samples[index]
             index = (index + 1) % capacity

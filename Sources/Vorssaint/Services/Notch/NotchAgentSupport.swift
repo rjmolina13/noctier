@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Vorssaint
 
-import CoreGraphics
-import Foundation
+import AppKit
 
 /// The cards the AI page can show, in the order a person arranges them. Raw
 /// values are stored in the saved order, so cases are never renamed.
@@ -65,6 +64,55 @@ struct NotchAgentTile: Identifiable, Equatable {
     var id: String { card.rawValue + (provider.map { "." + $0.rawValue } ?? "") + (accountID.map { "." + $0 } ?? "") }
 }
 
+/// The two sides of the working-agent strip, measured in the same font and
+/// glyph frames SwiftUI draws. Only whole provider marks get a place.
+struct NotchAgentStripLayout: Equatable {
+    static let markSpacing: CGFloat = 1
+    static let minimumTextScale: CGFloat = 0.6
+    static func glyphSide(_ size: CGFloat) -> CGFloat { size * 1.45 + 1 }
+
+    let wings: NotchWingWidths
+    let markSize: CGFloat
+    let markInset: CGFloat
+    let visibleMarks: Int
+    let showsReading: Bool
+    let textSize: CGFloat
+    let textInset: CGFloat
+    let textCameraInset: CGFloat
+
+    init(in geometry: NotchGeometry, providers: Int, reading: String, centered: Bool) {
+        let height = geometry.stripHeight
+        markSize = NotchTimerSupport.stripAgentMarkSize(height: height, working: providers)
+        let side = Self.glyphSide(markSize)
+        markInset = geometry.compactActivityEdgeInset(boxHeight: side, radius: side / 2)
+        textSize = NotchAgentSupport.stripTextSize(height: height)
+        let font = NSFont.monospacedDigitSystemFont(ofSize: textSize, weight: .medium)
+        textInset = geometry.compactActivityEdgeInset(boxHeight: font.capHeight, radius: 0)
+
+        // A manual width fit can place the layout gap inside the hardware.
+        let left = geometry.screen.midX - geometry.cameraWidth / 2
+        let right = left + geometry.cameraWidth
+        let markCameraInset = NotchAgentSupport.stripCameraGap + max(0, left - (geometry.physicalCamera?.minX ?? left))
+        textCameraInset = NotchAgentSupport.stripCameraGap + max(0, (geometry.physicalCamera?.maxX ?? right) - right)
+
+        let room = geometry.compactMenuRoom ?? .zero
+        let edge = max(0, (geometry.screen.width - 24 - geometry.cameraWidth) / 2)
+        let leadingRoom = min(edge, centered ? room.narrowest : room.leading).rounded(.down)
+        let trailingRoom = min(edge, centered ? room.narrowest : room.trailing).rounded(.down)
+        let available = max(0, leadingRoom - markCameraInset - markInset)
+        visibleMarks = min(providers, Int((available + Self.markSpacing) / (side + Self.markSpacing)))
+        let marksWidth = CGFloat(visibleMarks) * side + CGFloat(max(0, visibleMarks - 1)) * Self.markSpacing
+        let leading = visibleMarks > 0 ? ceil(markInset + marksWidth + markCameraInset) : 0
+        let textWidth = (reading as NSString).size(withAttributes: [.font: font]).width
+        let textPadding = textInset + textCameraInset
+        showsReading = textWidth * Self.minimumTextScale + textPadding <= trailingRoom
+        let trailing = showsReading ? min(trailingRoom, ceil(textPadding + textWidth)) : 0
+        // The picker keeps a centered header so switching activities leaves its buttons in place.
+        let widest = max(leading, trailing)
+        wings = NotchWingWidths(leading: centered ? widest : leading, trailing: centered ? widest : trailing)
+    }
+}
+
 enum NotchAgentSupport {
     static let defaultFinishMinimum: TimeInterval = 60
     static let finishMinimums: [TimeInterval] = [0, 30, 60, 120, 300]
@@ -98,6 +146,7 @@ enum NotchAgentSupport {
                 || (provider == .cursor && snapshot.cursorProjectsFound)
                 || (provider == .codex && hasCodexAccounts)
                 || (provider == .claude && hasClaudeAccount)
+                || (provider == .antigravity && defaults.bool(forKey: DefaultsKey.notchAgentsAntigravityHooks))
         }
     }
 
@@ -108,6 +157,8 @@ enum NotchAgentSupport {
         case .opencode: return DefaultsKey.notchAgentsOpenCode
         case .copilot: return DefaultsKey.notchAgentsCopilot
         case .cursor: return DefaultsKey.notchAgentsCursor
+        case .antigravity: return DefaultsKey.notchAgentsAntigravity
+        case .gemini: return DefaultsKey.notchAgentsGemini
         }
     }
 
@@ -224,9 +275,6 @@ enum NotchAgentSupport {
 
     // MARK: Strip
 
-    /// A wing is never narrower than the music strip's, nor wide enough to
-    /// crowd the menus beside the camera.
-    static let stripWingRange: ClosedRange<CGFloat> = 44...80
     /// Air between the camera and what sits beside it.
     static let stripCameraGap: CGFloat = 6
 
@@ -237,8 +285,20 @@ enum NotchAgentSupport {
     static func stripReading(_ snapshot: AgentUsageSnapshot, readout: NotchAgentReadout,
                              display: NotchAgentLimitDisplay, focus: NotchAgentLimitFocus = .mostUsed,
                              now: Date) -> String {
+        stripReadingDetails(snapshot, readout: readout, display: display, focus: focus, now: now).text
+    }
+
+    static func stripReadingDetails(_ snapshot: AgentUsageSnapshot, readout: NotchAgentReadout,
+                                    display: NotchAgentLimitDisplay, focus: NotchAgentLimitFocus = .mostUsed,
+                                    now: Date) -> (text: String, provider: AgentProvider?) {
         let live = snapshot.live
-        func elapsed() -> String { AgentFormat.clock(now.timeIntervalSince(live.map(\.started).min() ?? now)) }
+        var firstProvider: AgentProvider? {
+            AgentProvider.allCases.first { provider in live.contains { $0.provider == provider } }
+        }
+        func elapsed() -> (String, AgentProvider?) {
+            let earliest = live.min { $0.started < $1.started }
+            return (AgentFormat.clock(now.timeIntervalSince(earliest?.started ?? now)), earliest?.provider)
+        }
         switch readout {
         case .elapsed:
             return elapsed()
@@ -250,16 +310,67 @@ enum NotchAgentSupport {
             if readout == .tokens {
                 let tokens = metered.reduce(0) { $0 + $1.tokens.output }
                 let prefix = partial ? "≥ " : ""
-                return partial && tokens == 0 ? "—" : prefix + AgentFormat.tokens(tokens)
+                return (partial && tokens == 0 ? "—" : prefix + AgentFormat.tokens(tokens), firstProvider)
             }
             let cost = metered.reduce(0) { $0 + $1.cost }
-            return AgentFormat.cost(cost, partial: partial)
+            return (AgentFormat.cost(cost, partial: partial), firstProvider)
         case .limit:
-            guard let provider = AgentProvider.allCases.first(where: { provider in live.contains { $0.provider == provider } }),
-                  let window = focusedLimit(snapshot.limits[provider], focus: focus, now: now) else { return elapsed() }
-            return AgentFormat.percent(display == .used ? window.usedFraction : window.remainingFraction)
+            guard let limit = stripLimit(snapshot, focus: focus, now: now) else { return elapsed() }
+            return (AgentFormat.percent(display == .used ? limit.window.usedFraction : limit.window.remainingFraction),
+                    limit.provider)
         }
     }
+
+    /// The allowance the strip shows while agents work: the tightest among
+    /// the working agents, chosen as the resting island chooses across
+    /// accounts. On a tie the first working agent keeps it.
+    static func stripLimit(_ snapshot: AgentUsageSnapshot, focus: NotchAgentLimitFocus,
+                           now: Date) -> (provider: AgentProvider, window: AgentLimitWindow)? {
+        let working = AgentProvider.allCases.filter { provider in snapshot.live.contains { $0.provider == provider } }
+        func mostSpent(_ pick: (AgentLimits) -> AgentLimitWindow?) -> (provider: AgentProvider, window: AgentLimitWindow)? {
+            var tightest: (provider: AgentProvider, window: AgentLimitWindow)?
+            for provider in working {
+                guard let window = snapshot.limits[provider].flatMap(pick),
+                      window.usedPercent > tightest?.window.usedPercent ?? -.infinity else { continue }
+                tightest = (provider, window)
+            }
+            return tightest
+        }
+        return mostSpent { chosenLimit($0, focus: focus, now: now) }
+            ?? mostSpent { AgentLimitSupport.binding($0, now: now) }
+    }
+
+    /// The agent whose colour the strip's reading takes: the one whose
+    /// allowance or elapsed time it shows, otherwise the first working agent.
+    static func stripProvider(_ snapshot: AgentUsageSnapshot, readout: NotchAgentReadout,
+                              focus: NotchAgentLimitFocus, now: Date) -> AgentProvider? {
+        if readout == .limit, let provider = stripLimit(snapshot, focus: focus, now: now)?.provider {
+            return provider
+        }
+        if readout == .elapsed || readout == .limit {
+            return snapshot.live.min { $0.started < $1.started }?.provider
+        }
+        return AgentProvider.allCases.first { provider in snapshot.live.contains { $0.provider == provider } }
+    }
+
+    /// When the allowance the strip shows was read, once it is old enough to
+    /// show quieter; nil for a current one and for any other reading.
+    static func staleStripLimit(_ snapshot: AgentUsageSnapshot, readout: NotchAgentReadout, focus: NotchAgentLimitFocus,
+                                claudeAccount: Bool, now: Date) -> Date? {
+        guard readout == .limit, let provider = stripLimit(snapshot, focus: focus, now: now)?.provider else { return nil }
+        return staleLimit(snapshot, provider: provider, claudeAccount: claudeAccount, now: now)
+    }
+
+    /// When an agent's own limits were read, once its card shows them quieter.
+    /// A Claude profile the person chose has an account card, quieter sooner.
+    static func staleLimit(_ snapshot: AgentUsageSnapshot, provider: AgentProvider, claudeAccount: Bool,
+                           now: Date) -> Date? {
+        let limits = snapshot.limits[provider]
+        return limitsAreStale(limits, provider: provider, account: provider == .claude && claudeAccount, now: now) ? limits?.observedAt : nil
+    }
+
+    /// How strongly a limit reading shows, on its card and in the closed island.
+    static func limitOpacity(stale: Bool) -> Double { stale ? 0.6 : 1 }
 
     /// Settings must illustrate the selected reading even before any agent
     /// has reported an allowance. Example data stays in this preview copy.
@@ -272,7 +383,7 @@ enum NotchAgentSupport {
                                             tokens: AgentTokens(input: 1_180_000, output: 20_000), cost: 4.56)]
         }
         let working = AgentProvider.allCases.first { provider in sample.live.contains { $0.provider == provider } } ?? provider
-        if working != .cursor, focusedLimit(sample.limits[working], focus: focus, now: now) == nil {
+        if working != .cursor, stripLimit(sample, focus: focus, now: now) == nil {
             sample.limits[working] = AgentLimits(provider: working, windows: [
                 AgentLimitWindow(id: "example-session", kind: .session, minutes: 300, scope: nil,
                                  usedPercent: 32, resetsAt: now.addingTimeInterval(3600)),
@@ -360,9 +471,15 @@ enum NotchAgentSupport {
         return rows
     }
 
+    /// Account cards, the default Claude limits card, which says how current
+    /// its reading is, and the Resets card that names its account.
+    static func hasStatusLine(_ tile: NotchAgentTile) -> Bool {
+        tile.accountID != nil || tile.namesDefaultAccount || (tile.card == .limits && tile.provider == .claude)
+    }
+
     static func height(of row: [NotchAgentTile]) -> CGFloat {
         if row.contains(where: \.card.fullWidth) { return chartHeight }
-        let base = row.contains { $0.accountID != nil || $0.namesDefaultAccount } ? accountCardHeight : cardHeight
+        let base = row.contains(where: hasStatusLine) ? accountCardHeight : cardHeight
         guard let count = row.first(where: { $0.idleProviderCount > 0 })?.idleProviderCount else { return base }
         // Vertical padding, header and header gap take 44 points. Each idle
         // mark needs 15 points, with a 5-point gap between providers.

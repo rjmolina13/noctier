@@ -22,6 +22,9 @@ enum AgentClaudeServerTests {
         var claudeAccountAttempted = Date.distantPast
         var claudeAccountFailure: AgentClaudeServer.Failure?
         var claudeAccountUnreachable = 0
+        var antigravityAccountUnreachable = 0
+        var claudeRenewal: Date?
+        var snapshot = AgentUsageSnapshot()
         var home = FileManager.default.temporaryDirectory
         var enabled: Set<AgentProvider> = [.claude]
         var claudeProfileReading = ClaudeAccountProfile.Reading()
@@ -92,6 +95,40 @@ enum AgentClaudeServerTests {
                         && [AgentClaudeServer.Failure.missing, .needsSignIn, .outdated].allSatisfy {
                             AgentClaudeServer.interval(after: $0, pageVisible: true) == 1_800 },
                      "Claude Code is asked every minute only while the AI page shows, and rarely after a failure only the person can fix")
+        let estimated = AgentLimits(provider: .claude, windows: [
+            AgentLimitWindow(id: "claude.fh", kind: .session, minutes: 300, scope: nil, usedPercent: 2, resetsAt: nil,
+                             estimatedResetsAt: now.addingTimeInterval(3_600)),
+            AgentLimitWindow(id: "claude.sd", kind: .weekly, minutes: 10_080, scope: nil, usedPercent: 25,
+                             resetsAt: now.addingTimeInterval(86_400))], observedAt: now, source: .claudeApp)
+        suite.expect(AgentClaudeServer.nextRenewal(estimated, after: now) == now.addingTimeInterval(3_600)
+                        && AgentClaudeServer.nextRenewal(estimated, after: now.addingTimeInterval(3_600)) == now.addingTimeInterval(86_400)
+                        && AgentClaudeServer.nextRenewal(estimated, after: now.addingTimeInterval(86_400)) == nil
+                        && AgentClaudeServer.nextRenewal(nil, after: now) == nil,
+                     "the account is asked again when the shown session renews, estimated or exact, then at the week's")
+        let bracketed = AgentLimits(provider: .claude, windows: [
+            AgentLimitWindow(id: "claude.fh", kind: .session, minutes: 300, scope: nil, usedPercent: 40,
+                             resetsAt: now.addingTimeInterval(4 * 3_600), estimatedResetsAt: now.addingTimeInterval(2 * 3_600))],
+                                    observedAt: now, source: .claudeApp)
+        suite.expect(AgentClaudeServer.nextRenewal(bracketed, after: now) == now.addingTimeInterval(2 * 3_600)
+                        && AgentLimitSupport.displayedReset(bracketed.windows[0], now: now) == now.addingTimeInterval(2 * 3_600)
+                        && AgentClaudeServer.nextRenewal(bracketed, after: now.addingTimeInterval(2 * 3_600))
+                            == now.addingTimeInterval(4 * 3_600),
+                     "a session with both dates is asked at the countdown the card shows, then at the latest it can end")
+        suite.expect(AgentClaudeServer.checksAfterTurn(lastAttempt: now.addingTimeInterval(-61), failure: nil, now: now)
+                        && !AgentClaudeServer.checksAfterTurn(lastAttempt: now.addingTimeInterval(-30), failure: nil, now: now),
+                     "after an answer, a finished Claude Code turn asks again except within Claude Code's reuse window")
+        suite.expect([1, 2, 3, 4].map { repeated in
+                        [60.0, 299, 300, 599, 600, 1_199, 1_200, 1_799, 1_800].filter {
+                            AgentClaudeServer.checksAfterTurn(lastAttempt: now.addingTimeInterval(-$0), failure: .unreachable,
+                                                              repeated: repeated, now: now) }.first }
+                        == [300, 600, 1_200, 1_800],
+                     "turns ending every minute keep the growing wait after Claude Code did not answer")
+        for failure in [AgentClaudeServer.Failure.missing, .needsSignIn, .outdated] {
+            suite.expect(!AgentClaudeServer.checksAfterTurn(lastAttempt: now.addingTimeInterval(-60), failure: failure, now: now)
+                            && !AgentClaudeServer.checksAfterTurn(lastAttempt: now.addingTimeInterval(-29 * 60), failure: failure, now: now)
+                            && AgentClaudeServer.checksAfterTurn(lastAttempt: now.addingTimeInterval(-30 * 60), failure: failure, now: now),
+                         "turns ending every minute keep the half-hour wait after a failure only the person can fix")
+        }
         suite.expect([0, 1, 2, 3, 4, 9].map { AgentClaudeServer.interval(after: .unreachable, repeated: $0, pageVisible: true) }
                         == [300, 300, 600, 1_200, 1_800, 1_800],
                      "Claude Code that keeps failing to answer is asked half as often each time, down to every half hour")
@@ -135,6 +172,15 @@ enum AgentClaudeServerTests {
             suite.expect(run("old") == .failure(.outdated) && run("unsupported") == .failure(.outdated)
                             && run("signedOut") == .failure(.needsSignIn) && run("unavailable") == .failure(.unreachable),
                          "old CLIs, signed-out accounts and temporary failures retain distinct outcomes")
+            // Nothing is saved in this home yet, so an answer without limits
+            // is a Claude Code with none to report.
+            suite.expect(run("noLimits") == .failure(.noLimits),
+                         "a signed-in Claude Code that answers without limits and never saved any is told apart from a failed check")
+            // Only the null Claude Code sends counts: an answer that leaves
+            // the field out or fills it with something else is not understood.
+            suite.expect(run("noField") == .failure(.unreachable) && run("badLimits") == .failure(.unreachable)
+                            && run("listLimits") == .failure(.unreachable),
+                         "an answer with the limits missing or malformed stays a failed check, not a Claude Code with none to report")
             // After a failed fetch Claude Code answers from the copy it saved,
             // which is no new reading; one saved as it exits is.
             let saved = folder.appending(path: ".claude.json")
@@ -149,11 +195,14 @@ enum AgentClaudeServerTests {
             let recent = Date().addingTimeInterval(-5)
             try save(fetched: recent)
             let reused = try? run("ok").get()
+            let emptied = run("noLimits")
             try? FileManager.default.removeItem(at: saved)
             suite.expect(seeded == .failure(.unreachable)
                             && (exited?.limits.observedAt).map { $0 > checked.addingTimeInterval(-1) && $0 <= Date() } == true
                             && abs((reused?.limits.observedAt ?? .distantPast).timeIntervalSince(recent)) < 0.01,
                          "an answer from Claude Code's saved copy keeps its own time and an old copy is a failure")
+            suite.expect(emptied == .failure(.unreachable),
+                         "an answer without limits from a Claude Code that saved some before stays a failed check")
             let began = Date()
             suite.expect(run("silent", timeout: 0.15) == .failure(.unreachable)
                             && run("exit") == .failure(.unreachable) && Date().timeIntervalSince(began) < 2,
@@ -326,12 +375,53 @@ enum AgentClaudeServerTests {
         host.noteClaudeCheck(.unreachable)
         suite.expect(wait() == 300, "an answer starts the wait over")
         host.noteClaudeCheck(nil)
+        // Signed in with nonessential traffic turned off: never any limits.
+        waits = []
+        for _ in 0..<4 {
+            host.claudeAccountAttempted = now
+            host.noteClaudeCheck(.noLimits)
+            waits.append(wait())
+            now += waits.last ?? 0
+        }
+        suite.expect(waits == [300, 600, 1_200, 1_800],
+                     "Claude Code that reports no limits is asked less and less often, as one that never answers")
+        host.noteClaudeCheck(nil)
         NotchAgentSupport.used = false
         let unused = !host.claudeLimitsDue(at: now + 86_400, pageShows: false)
         let shown = host.claudeLimitsDue(at: now + 86_400, pageShows: true)
         host.pageVisible = true
         suite.expect(unused && shown && host.claudeLimitsDue(at: now + 86_400, pageShows: false),
                      "Claude Code is not asked while nothing shows or alerts on the limits, and the page's Limits card counts")
+        renewals(suite)
+    }
+
+    /// The shown window renewing asks at once after an answer, and only
+    /// within the failure's own wait otherwise.
+    private static func renewals(_ suite: TestSuite) {
+        NotchAgentSupport.used = true
+        let host = Host()
+        let now = Date(timeIntervalSince1970: 3_000_000)
+        host.snapshot.limits[.claude] = AgentLimits(provider: .claude, windows: [
+            AgentLimitWindow(id: "claude.fh", kind: .session, minutes: 300, scope: nil, usedPercent: 40,
+                             resetsAt: now.addingTimeInterval(120))], observedAt: now, source: .account)
+        host.claudeAccountAttempted = now
+        host.checkClaudeWhenDue(now: now)
+        let before = host.claudeLimitsDue(at: now.addingTimeInterval(90), pageShows: false)
+        host.checkClaudeWhenDue(now: now.addingTimeInterval(150))
+        suite.expect(!before && host.claudeLimitsDue(at: now.addingTimeInterval(150), pageShows: false),
+                     "the shown session renewing asks the account at once instead of at the next cadence")
+        for failure in [AgentClaudeServer.Failure.needsSignIn, .unreachable] {
+            let failed = Host()
+            failed.snapshot = host.snapshot
+            failed.claudeAccountAttempted = now
+            failed.noteClaudeCheck(failure)
+            failed.checkClaudeWhenDue(now: now)
+            failed.checkClaudeWhenDue(now: now.addingTimeInterval(150))
+            suite.expect(!failed.claudeLimitsDue(at: now.addingTimeInterval(150), pageShows: false)
+                            && failed.claudeLimitsDue(at: now.addingTimeInterval(AgentClaudeServer.interval(
+                                after: failure, pageVisible: false)), pageShows: false),
+                         "a renewal keeps the wait after a failed check, which still ends as usual")
+        }
     }
 
     /// Where people install Claude Code, each in a home of its own, with
@@ -401,7 +491,7 @@ enum AgentClaudeServerTests {
                             && (try? answer?.get())?.limits.windows.isEmpty == false && path.hasPrefix("/usr/bin:/bin:"),
                          "a Claude Code in ~/.claude/local runs on the Node a version manager keeps, after the system's tools")
         } catch { suite.expect(false, "Claude Code install fixture: \(error)") }
-        let failures: [AgentClaudeServer.Failure] = [.missing, .needsSignIn, .outdated, .unreachable]
+        let failures: [AgentClaudeServer.Failure] = [.missing, .needsSignIn, .outdated, .unreachable, .noLimits]
         suite.expect(AppLanguage.allCases.allSatisfy { language in
             Set(failures.map { FeatureStrings.notchAgents(language).claudeCode($0) }).count == failures.count
         }, "Settings says in every language why Claude Code could not check")
@@ -426,6 +516,10 @@ enum AgentClaudeServerTests {
             unsupported) printf '%s\n' '{"type":"control_response","response":{"subtype":"error","request_id":"usage","error":"Unsupported control request subtype: get_usage"}}' ;;
             signedOut) printf '%s\n' '{"type":"control_response","response":{"subtype":"success","request_id":"usage","response":{"rate_limits_available":false,"rate_limits":null}}}' ;;
             unavailable) printf '%s\n' '{"type":"control_response","response":{"subtype":"error","request_id":"usage","error":"temporary failure"}}' ;;
+            noLimits) printf '%s\n' '{"type":"control_response","response":{"subtype":"success","request_id":"usage","response":{"rate_limits_available":true,"rate_limits":null}}}' ;;
+            noField) printf '%s\n' '{"type":"control_response","response":{"subtype":"success","request_id":"usage","response":{"rate_limits_available":true}}}' ;;
+            badLimits) printf '%s\n' '{"type":"control_response","response":{"subtype":"success","request_id":"usage","response":{"rate_limits_available":true,"rate_limits":"none"}}}' ;;
+            listLimits) printf '%s\n' '{"type":"control_response","response":{"subtype":"success","request_id":"usage","response":{"rate_limits_available":true,"rate_limits":[]}}}' ;;
             *) printf '%s\n' 'not json' '{"type":"control_response","response":{"subtype":"success","request_id":"other","response":{}}}' \
               '{"type":"control_response","response":{"subtype":"success","request_id":"usage","response":{"rate_limits_available":true,"rate_limits":{"five_hour":{"utilization":100,"resets_at":"2099-10-15T10:40:00Z"},"seven_day":{"utilization":9,"resets_at":"2099-10-17T23:00:00Z"}}}}}' ;;
           esac ;;

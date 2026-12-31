@@ -107,7 +107,7 @@ struct SwitcherCloseTarget {
 enum WindowActivator {
     private static let focusRetryDelay = WindowFocusHistory.switchConfirmationInterval
     private static let fullscreenFocusRetryDelays: [TimeInterval] = [0.18, 0.38, 0.68]
-    fileprivate static let activationAXQueue = DispatchQueue(label: "com.vorssaint.switcher-activation-ax",
+    fileprivate static let activationAXQueue = DispatchQueue(label: "com.noctier.switcher-activation-ax",
                                                                qos: .userInitiated)
     /// Reads of another process run here. A read can wait for the whole
     /// Accessibility timeout of an app that does not answer, and it never
@@ -121,7 +121,7 @@ enum WindowActivator {
     /// a second mechanism. The price is that a stalled read holds up the next
     /// activation's observations, never its first focus.
     fileprivate static let activationObservationQueue = DispatchQueue(
-        label: "com.vorssaint.switcher-activation-observation",
+        label: "com.noctier.switcher-activation-observation",
         qos: .userInitiated)
     private static let activationMainQueue = DispatchQueue.main
     private static var pendingMinimizeRestore: SwitcherWindowMinimizeRestore?
@@ -231,9 +231,21 @@ enum WindowActivator {
                                       appPID: item.pid,
                                       windowOwnerPID: windowOwnerPID,
                                       sourcePID: sourcePID,
-                                      app: app)
+                                      app: app,
+                                      isFullscreenVideo: item.isFullscreenVideo)
         if spaceHopStarted {
             return
+        }
+        if retry {
+            SpaceHop.afterLeftoverTravel(hiding: windowID) {
+                guard isCurrentActivation(generation) else { return }
+                activate(item,
+                         sourceWasFullscreen: sourceWasFullscreen,
+                         sourcePID: sourcePID,
+                         handoffSourcePID: handoffSourcePID,
+                         sourceWindowID: sourceWindowID,
+                         sourceWindowOwnerPID: sourceWindowOwnerPID)
+            }
         }
         // Keep the baseline before prepare/front. A current all-ID query can
         // validate the earlier complete owner map without copying every
@@ -398,6 +410,20 @@ enum WindowActivator {
         let windowID: CGWindowID?
         let axError: AXError?
         let outcome: FocusedWindowOutcome
+    }
+
+    /// AppKit can report -1 even when a real process owns the app's focused window.
+    static func focusedApplicationPID(matching app: NSRunningApplication) -> pid_t? {
+        let system = AXUIElementCreateSystemWide()
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(system, kAXFocusedApplicationAttribute as CFString, &value) == .success,
+              let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+
+        var pid: pid_t = 0
+        // Focus may move between the AppKit and Accessibility reads.
+        guard AXUIElementGetPid(value as! AXUIElement, &pid) == .success, pid > 0,
+              NSRunningApplication(processIdentifier: pid)?.isEqual(app) == true else { return nil }
+        return pid
     }
 
     static func focusedWindowID(for pid: pid_t) -> CGWindowID? {

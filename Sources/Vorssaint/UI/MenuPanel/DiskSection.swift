@@ -218,16 +218,29 @@ struct DiskSection: View {
                     HStack(spacing: 6) {
                         Text("\(MetricFormat.percent(disk.usedFraction)) \(l10n.s.diskUsed)")
                         Spacer()
-                        Text("\(MetricFormat.diskBytes(disk.freeBytes)) \(l10n.s.diskAvailable)")
+                        if let free = disk.physicalFreeBytes {
+                            Text("\(MetricFormat.diskBytes(free)) \(l10n.s.diskFree)")
+                        } else {
+                            Text("\(MetricFormat.diskBytes(disk.freeBytes)) \(l10n.s.diskAvailable)")
+                        }
                     }
                     .font(.system(size: 10.5, weight: .medium))
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
                     HStack(spacing: 6) {
                         Text("\(MetricFormat.diskBytes(disk.usedBytes)) / \(MetricFormat.diskBytes(disk.totalBytes))")
-                        if let purgeable = disk.purgeableBytes, purgeable >= 500_000_000 {
+                            .layoutPriority(1)
+                        if let purgeable = disk.purgeableBytes {
                             Spacer()
-                            Text("\(MetricFormat.diskBytes(purgeable)) \(l10n.s.diskPurgeable)")
+                            let available = MetricFormat.diskBytes(disk.freeBytes)
+                            let detail = disk.showsPurgeableSpace
+                                ? String(format: l10n.s.diskAvailableIncludingPurgeableFormat,
+                                         available, MetricFormat.diskBytes(purgeable)
+                                            .replacingOccurrences(of: " ", with: "\u{00A0}"))
+                                : "\(available) \(l10n.s.diskAvailable)"
+                            Text(detail)
+                                .multilineTextAlignment(.trailing)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     .font(.system(size: 10))
@@ -571,19 +584,19 @@ private struct DiskSelectorEjectButton: View {
 
 private struct DiskUsageBar: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let fraction: Double
 
     var body: some View {
-        GeometryReader { proxy in
-            ZStack(alignment: .leading) {
-                Capsule().fill(Color.primary.opacity(0.08))
-                Capsule()
+        Capsule()
+            .fill(Color.primary.opacity(0.08))
+            .overlay {
+                DiskUsageFill(fraction: min(1, max(0, fraction)))
                     .fill(color)
-                    .frame(width: max(3, proxy.size.width * min(1, max(0, fraction))))
-                    .animation(.easeOut(duration: 0.4), value: fraction)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.4), value: fraction)
             }
-        }
-        .frame(height: 6)
+            .clipShape(Capsule())
+            .frame(height: 6)
     }
 
     private var color: Color {
@@ -592,5 +605,23 @@ private struct DiskUsageBar: View {
         case ..<0.9: return PanelMetricColor.yellow(for: colorScheme)
         default: return PanelMetricColor.red(for: colorScheme)
         }
+    }
+}
+
+private struct DiskUsageFill: Shape {
+    var fraction: Double
+
+    var animatableData: Double {
+        get { fraction }
+        set { fraction = newValue }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        // Animate the fill inside a stable layout instead of resizing the view.
+        let width = rect.width * CGFloat(min(1, max(0, fraction)))
+        guard width > 0, rect.height > 0 else { return Path() }
+
+        return Capsule().path(in: CGRect(x: rect.minX, y: rect.minY,
+                                        width: width, height: rect.height))
     }
 }

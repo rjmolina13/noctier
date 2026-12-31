@@ -123,6 +123,71 @@ final class StatusItemController {
         return buttons.contains { localPoint(screenPoint, on: screen, in: $0) != nil }
     }
 
+    /// Exposes Vorssaint's own visible Monitor status item(s) to Menu Bar Tray
+    /// so they appear in Menu Bar Layout and can be rearranged alongside other icons.
+    func liveMonitorTrayCandidates() -> [MenuBarTrayItemCatalog.Candidate] {
+        let pid = ProcessInfo.processInfo.processIdentifier
+        let bundleID = Bundle.main.bundleIdentifier
+        let primaryMaxY = NSScreen.screens.first?.frame.maxY ?? NSScreen.main?.frame.maxY ?? 0
+        let strings = L10n.shared.s
+
+        func quartzFrame(for item: NSStatusItem) -> (frame: CGRect, windowID: CGWindowID?)? {
+            guard item.isVisible,
+                  let button = item.button,
+                  let window = button.window,
+                  window.isVisible else {
+                return nil
+            }
+            let appKitFrame = window.convertToScreen(button.convert(button.bounds, to: nil))
+            guard appKitFrame.width > 0, appKitFrame.height > 0 else { return nil }
+            let quartzY = primaryMaxY > 0 ? max(0, primaryMaxY - appKitFrame.maxY) : 0
+            let frame = CGRect(x: appKitFrame.minX, y: quartzY, width: appKitFrame.width, height: appKitFrame.height)
+            let wid = MenuBarTrayGeometry.safeWindowID(window.windowNumber)
+            return (frame, wid)
+        }
+
+        var result: [MenuBarTrayItemCatalog.Candidate] = []
+
+        if let mainItem = statusItem, let info = quartzFrame(for: mainItem) {
+            let hasCombinedMetrics = metricStatusItems.isEmpty && MenuBarMetric.anyEnabled(in: .standard)
+            let title = hasCombinedMetrics ? "Noctier Monitor" : "Noctier"
+            result.append(
+                MenuBarTrayItemCatalog.Candidate(
+                    source: .accessibility,
+                    bundleIdentifier: bundleID,
+                    ownerName: "Noctier",
+                    title: title,
+                    axIdentifier: "vorssaint:monitor",
+                    pid: pid,
+                    windowID: info.windowID,
+                    frame: info.frame,
+                    systemKind: nil
+                )
+            )
+        }
+
+        let sortedMetricKeys = metricStatusItems.keys.sorted()
+        for key in sortedMetricKeys {
+            guard let item = metricStatusItems[key], let info = quartzFrame(for: item) else { continue }
+            let label = metricStatusItemFocus[key]?.title(strings) ?? key.uppercased()
+            result.append(
+                MenuBarTrayItemCatalog.Candidate(
+                    source: .accessibility,
+                    bundleIdentifier: bundleID,
+                    ownerName: "Noctier",
+                    title: "Monitor (\(label))",
+                    axIdentifier: "vorssaint:monitor:\(key)",
+                    pid: pid,
+                    windowID: info.windowID,
+                    frame: info.frame,
+                    systemKind: nil
+                )
+            )
+        }
+
+        return result
+    }
+
     func localPoint(_ point: NSPoint, on screen: NSScreen, in button: NSStatusBarButton) -> NSPoint? {
         let reported = button.window?.convertToScreen(button.convert(button.bounds, to: nil))
         return StatusItemAnchorSupport.statusItemPoint(point, on: screen.frame,
@@ -644,7 +709,15 @@ final class StatusItemController {
                     metricsEnabled: !metrics.isEmpty,
                     renderedTitleLength: 1,
                     mustShowForSignal: signal || keepAwakeSignal)
-            let full = NSMutableAttributedString(string: glyphHidden ? "" : " ")
+            let full: NSMutableAttributedString
+            if glyphHidden {
+                full = NSMutableAttributedString()
+            } else if MenuBarCustomStatsSupport.isCustomIconSpacingEnabled(in: defaults) {
+                let width = CGFloat(MenuBarCustomStatsSupport.iconSpacing(in: defaults))
+                full = NSMutableAttributedString(attributedString: MenuBarSpacingSupport.spacerAttachment(width: width))
+            } else {
+                full = NSMutableAttributedString(string: " ")
+            }
             full.append(title)
             let stacked = full.string.contains("\n")
             let font = MenuBarRenderer.statusFont(stacked: stacked)
@@ -668,8 +741,9 @@ final class StatusItemController {
             if !MenuBarSpacingSupport.metricTitleMatches(full, current: button.attributedTitle) {
                 button.attributedTitle = full
             }
-            if button.imagePosition != .imageLeading {
-                button.imagePosition = .imageLeading
+            let desiredImagePosition: NSControl.ImagePosition = glyphHidden ? .noImage : .imageLeading
+            if button.imagePosition != desiredImagePosition {
+                button.imagePosition = desiredImagePosition
             }
             // The runs were measured against the countdown-and-metrics title;
             // the button prepends its glyph space, so move them into the
@@ -836,10 +910,12 @@ final class StatusItemController {
                                             linePrefix: String) -> (title: NSAttributedString,
                                                                     runs: [CombinedMetricHitRun]) {
         let groups = metricStatusGroups(for: metrics, strings: strings)
-        let glue = MenuBarSpacingSupport.blockGlue(readableStyle: false,
-                                                   spacing: MenuBarMetricSpacing.current)
+        let glue = MenuBarSpacingSupport.blockGlueAttributed(readableStyle: false,
+                                                             spacing: MenuBarMetricSpacing.current)
+        let elementConfigs = MenuBarCustomStatsSupport.configs()
         let title = NSMutableAttributedString()
         var runs: [CombinedMetricHitRun] = []
+        var previousTrailingGap: CGFloat?
         for group in groups {
             let part = MenuBarRenderer.attributed(for: snapshot,
                                                   metrics: group.metrics,
@@ -847,12 +923,17 @@ final class StatusItemController {
                                                   linePrefix: linePrefix)
             guard part.length > 0 else { continue }
             if title.length > 0 {
-                title.append(NSAttributedString(string: glue))
+                if let gap = previousTrailingGap {
+                    title.append(MenuBarSpacingSupport.spacerAttachment(width: gap))
+                } else {
+                    title.append(glue)
+                }
             }
             runs.append(CombinedMetricHitRun(metric: group.focusMetric,
                                              range: NSRange(location: title.length,
                                                             length: part.length)))
             title.append(part)
+            previousTrailingGap = elementConfigs[group.focusMetric.rawValue]?.trailingGap.map { CGFloat($0) }
         }
         return (title, runs)
     }
@@ -1102,7 +1183,7 @@ enum BlackHoleGlyph {
             source = mark()
         }
         guard let source else { return fallback(active: tint != .none) }
-        guard let color = color(for: tint) else {
+        guard let color = tint.nsColor else {
             source.isTemplate = true
             return source
         }
@@ -1128,16 +1209,13 @@ enum BlackHoleGlyph {
         // Offsets used to center the ink rather than the padded box.
         let inkOrigin = NSPoint(x: ink.minX * scale, y: ink.minY * scale)
         let inkSize = NSSize(width: ink.width * scale, height: ink.height * scale)
-        let image = NSImage(size: pointSize, flipped: false) { rect in
+        return StatusItemImageSupport.rasterized(size: pointSize, isTemplate: true) { rect in
             let target = NSRect(x: rect.midX - inkOrigin.x - inkSize.width / 2,
                                 y: rect.midY - inkOrigin.y - inkSize.height / 2 - drop,
                                 width: drawSize.width,
                                 height: drawSize.height)
             symbol.draw(in: target, from: .zero, operation: .sourceOver, fraction: 1)
-            return true
         }
-        image.isTemplate = true
-        return image
     }
 
     /// Bounding box of an image's visible pixels, in its own (bottom-up) point
@@ -1219,24 +1297,10 @@ enum BlackHoleGlyph {
     }
 
     private static func tintedImage(_ source: NSImage, color: NSColor) -> NSImage? {
-        let tinted = NSImage(size: source.size, flipped: false) { rect in
+        StatusItemImageSupport.rasterized(size: source.size, isTemplate: false) { rect in
             source.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1)
             color.setFill()
             rect.fill(using: .sourceAtop)
-            return true
-        }
-        tinted.isTemplate = false
-        return tinted
-    }
-
-    private static func color(for tint: KeepAwakeIconTint) -> NSColor? {
-        switch tint {
-        case .orange: return .systemOrange
-        case .green: return .systemGreen
-        case .blue: return .systemBlue
-        case .purple: return .systemPurple
-        case .pink: return .systemPink
-        case .none: return nil
         }
     }
 

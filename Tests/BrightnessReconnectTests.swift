@@ -175,16 +175,20 @@ enum BrightnessReconnectTests {
 
         let wantsMonitorVolume = false
         var confirmedZeroUnmutes: [String: (entryID: UInt64, chip: UInt32)] = [:]
+        var ignoredNativeMutes: [String: (entryID: UInt64, chip: UInt32)] = [:]
+        var observedNativeUnmutes: [String: (entryID: UInt64, chip: UInt32)] = [:]
         var audioRoutes: [UInt32: AudioRoute] = [:]
         var audioDisplayNames: [(id: UInt32, name: String)] = []
         var speakerLevelRevisions: [String: UInt64] = [:]
         var pendingSpeakerUnmutes: [String: UInt64] = [:]
+        var speakerBeliefs: [String: BrightnessSupport.SpeakerBelief] = [:]
         var scannedAudio = false
         var audioScanQueued: Bool?
         static func speakerEndpointIsConnected(_ entryID: UInt64?) -> Bool { false }
         func invalidateSpeakerRoutes() {}
         func probeAudio(for id: UInt32, service: CFTypeRef, chip: UInt32, path: String, registryEntryID: UInt64?)
-            -> (hasNativeMute: Bool, unmutesLeavingZero: Bool, muteVersion: UInt16?, state: BrightnessDisplay.Audio)? {
+            -> (hasNativeMute: Bool, unmutesLeavingZero: Bool, muteVersion: UInt16?,
+                state: BrightnessDisplay.Audio)? {
             fatalError("Audio should not be probed")
         }
 
@@ -216,6 +220,28 @@ enum BrightnessReconnectTests {
                          "an inactive row captures the raw connection seen at discovery (\(identity))")
         }
         inactive = []
+
+        let offlineOrder = Service()
+        scan(offlineOrder, [2: a, 3: b])
+        offlineOrder.displays.reverse()
+        offlineOrder.managedDisabledIDs.insert(3)
+        offlineOrder.managedDisabledDisplays[3] = BrightnessDisplay(
+            id: 3, name: "Dock", isBuiltIn: false, method: nil, isActive: false,
+            brightness: 0.5, readable: false, restorationFingerprint: b)
+        scan(offlineOrder, [2: a])
+        suite.expect(offlineOrder.displays.map(\.id) == [3, 2]
+                     && offlineOrder.displays.first?.isActive == false,
+                     "a switched-off display keeps its row position when its offline snapshot is appended")
+
+        let poweredOff = Service()
+        scan(poweredOff, [2: a, 3: b])
+        poweredOff.displays.reverse()
+        inactive = [3]
+        scan(poweredOff, [2: a, 3: b])
+        inactive = []
+        suite.expect(poweredOff.displays.map(\.id) == [3, 2]
+                     && poweredOff.displays.first?.isActive == false,
+                     "a display switched off while still online keeps its row position")
 
         let dock = Service()
         scan(dock, [2: a, 3: b])

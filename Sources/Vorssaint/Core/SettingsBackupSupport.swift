@@ -227,6 +227,7 @@ enum SettingsBackupSupport {
         DefaultsKey.brightnessDDCWriteOnlyPaths,
         // Speaker probe verdicts: the same stated reason as the write-only paths.
         DefaultsKey.displayAudioSilentPaths,
+        DefaultsKey.displayAudioIgnoredMutePaths,
         // Restoring it would skip the one-time recheck of the cache above on
         // a Mac that still holds its own stale verdicts.
         DefaultsKey.brightnessDDCWriteOnlyPathsRechecked,
@@ -383,7 +384,8 @@ enum SettingsBackupSupport {
                 return isInteger(value)
             case DefaultsKey.textSnippets:
                 guard let data = value as? Data else { return false }
-                return (try? JSONDecoder().decode([TextSnippet].self, from: data)) != nil
+                // The list can carry entries only a newer build reads.
+                return SavedList.decode(TextSnippet.self, from: data).map { $0.isWhole || !$0.items.isEmpty } ?? false
             case DefaultsKey.recorderEditorPresets:
                 guard let data = value as? Data else { return false }
                 return data.isEmpty || (try? JSONDecoder().decode([RecorderEditPreset].self, from: data)) != nil
@@ -559,7 +561,9 @@ enum SettingsBackupSupport {
             for index in presets.indices where presets[index].images?.isEmpty == false {
                 presets[index].images = nil
             }
-            settings[DefaultsKey.recorderEditorPresets] = try? JSONEncoder().encode(presets)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            settings[DefaultsKey.recorderEditorPresets] = try? encoder.encode(presets)
         }
         if let rawProfiles = settings[DefaultsKey.mediaImageProfiles] as? String {
             if let portableProfiles = MediaSupport.portableImageProfiles(rawProfiles) {
@@ -614,7 +618,9 @@ enum SettingsBackupSupport {
             let id = presets[index].id
             presets[index].images = localPresets.first { $0.id == id }?.images
         }
-        return (try? JSONEncoder().encode(presets)) ?? restored
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return (try? encoder.encode(presets)) ?? restored
     }
 
     /// A backup is a file the user can hand around and edit, so a value has to

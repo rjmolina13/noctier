@@ -27,7 +27,7 @@ enum NotchActivityTests {
     /// Keep Awake as an activity: off until turned on, gated like the others,
     /// last in the automatic order, and read in whole minutes like a timer.
     private static func keepAwakeContracts(_ suite: TestSuite) {
-        let domain = "com.vorssaint.tests.notch-keep-awake"
+        let domain = "com.noctier.tests.notch-keep-awake"
         let defaults = UserDefaults(suiteName: domain)!
         defaults.removePersistentDomain(forName: domain)
         defer { defaults.removePersistentDomain(forName: domain) }
@@ -139,7 +139,7 @@ enum NotchActivityTests {
                      && NotchSupport.earlyBatteryThreshold(150, above: 10) == 100
                      && NotchSupport.earlyBatteryThreshold(99, above: 150) == 100,
                      "the amber level stays within its range and above the red level")
-        let domain = "com.vorssaint.tests.low-battery"
+        let domain = "com.noctier.tests.low-battery"
         let defaults = UserDefaults(suiteName: domain)!
         defaults.removePersistentDomain(forName: domain)
         defer { defaults.removePersistentDomain(forName: domain) }
@@ -158,7 +158,7 @@ enum NotchActivityTests {
     }
 
     private static func alertContracts(_ suite: TestSuite) {
-        let domain = "com.vorssaint.tests.timer-alert"
+        let domain = "com.noctier.tests.timer-alert"
         let defaults = UserDefaults(suiteName: domain)!
         defaults.removePersistentDomain(forName: domain)
         defer { defaults.removePersistentDomain(forName: domain) }
@@ -365,6 +365,10 @@ enum NotchActivityTests {
         session.start(mode: .pomodoro, minutes: 1, now: 0, configuration: config)
         suite.expect(session.duration == 600 && session.sessionNumber == 1 && !session.canStartNext,
                "custom focus duration starts the first session and cannot be skipped while active")
+        suite.expect(session.duration(of: .focus) == 600
+               && session.duration(of: .shortBreak) == 120
+               && session.duration(of: .longBreak) == 420,
+               "duration(of:) returns each configured phase duration")
         session.pause(at: 100)
         session.resume(at: 1_000)
         suite.expect(session.deadline == 1_500 && session.configuration == config,
@@ -384,6 +388,9 @@ enum NotchActivityTests {
             now += expectedBreak
             _ = session.finishIfDue(at: now)
             suite.expect(session.completedFocuses == round, "breaks do not count toward the focus-session goal")
+            suite.expect(session.canStartNext && session.nextPhase == .focus
+                   && session.sessionNumber == round + 1,
+                   "a finished break anticipates the next focus session number")
             session.startNext(at: now)
             suite.expect(session.phase == .focus && session.duration == 600 && session.sessionNumber == round + 1,
                    "each new focus uses the same configuration and advances visible progress")
@@ -405,7 +412,7 @@ enum NotchActivityTests {
         suite.expect(bounded.focusMinutes == 180 && bounded.shortBreakMinutes == 1 && bounded.longBreakMinutes == 60
                && bounded.longBreakInterval == 1 && bounded.totalSessions == 24,
                "restored out-of-range values cannot overflow deadlines or create invalid cycle intervals")
-        let domain = "com.vorssaint.tests.pomodoro"
+        let domain = "com.noctier.tests.pomodoro"
         let defaults = UserDefaults(suiteName: domain)!
         defaults.removePersistentDomain(forName: domain)
         defer { defaults.removePersistentDomain(forName: domain) }
@@ -541,7 +548,7 @@ enum NotchActivityTests {
                && NotchTimerSupport.compactText(for: hours, at: 3601, locale: locale) == "59m",
                "compact countdowns still switch from hours to minutes at the hour boundary")
 
-        let domain = "com.vorssaint.tests.timer-mode"
+        let domain = "com.noctier.tests.timer-mode"
         let defaults = UserDefaults(suiteName: domain)!
         defaults.removePersistentDomain(forName: domain)
         defer { defaults.removePersistentDomain(forName: domain) }
@@ -680,7 +687,7 @@ enum NotchActivityTests {
                    "ruler labels write hours with an h, so an hour mark never reads like the minute clock")
         }
         for minute in [1, 15, 90, 180] {
-            suite.expect(NotchTimerRulerScale.offset(of: minute, selected: minute) == 0,
+            suite.expect(NotchTimerRulerScale.offset(of: minute, position: Double(minute)) == 0,
                    "the chosen minute stays under the pointer, including the initial value and both endpoints")
         }
         for width in [96.0, 180, 300, 560] {
@@ -688,13 +695,13 @@ enum NotchActivityTests {
             var selectedVisible = true
             var clicksMatch = true
             for selected in 1...180 {
-                let pointer = NotchTimerRulerScale.selectionX(selected: selected, width: width)
-                let first = pointer + NotchTimerRulerScale.offset(of: 1, selected: selected)
-                let last = pointer + NotchTimerRulerScale.offset(of: 180, selected: selected)
+                let pointer = NotchTimerRulerScale.selectionX(position: Double(selected), width: width)
+                let first = pointer + NotchTimerRulerScale.offset(of: 1, position: Double(selected))
+                let last = pointer + NotchTimerRulerScale.offset(of: 180, position: Double(selected))
                 filled = filled && first <= 24 && last >= width - 24
                 selectedVisible = selectedVisible && pointer >= 24 && pointer <= width - 24
                 for minute in 1...180 {
-                    let x = pointer + NotchTimerRulerScale.offset(of: minute, selected: selected)
+                    let x = pointer + NotchTimerRulerScale.offset(of: minute, position: Double(selected))
                     guard (0...width).contains(x) else { continue }
                     let clicked = NotchTimerRulerScale.moving(Double(selected), by: -(x - pointer))
                     clicksMatch = clicksMatch && NotchTimerRulerScale.minute(clicked) == minute
@@ -704,15 +711,15 @@ enum NotchActivityTests {
             suite.expect(selectedVisible, "every selected minute stays visible with room for its label at \(width) points")
             suite.expect(clicksMatch, "visible ruler ticks select their own minute even when the pointer leaves the center at \(width) points")
         }
-        suite.expect(NotchTimerRulerScale.selectionX(selected: 5, width: 300) == 80
-               && NotchTimerRulerScale.selectionX(selected: 90, width: 300) == 150
-               && NotchTimerRulerScale.selectionX(selected: 180, width: 300) == 276,
-               "short durations start near the leading edge, middle durations stay centered and the maximum reaches the trailing edge")
+        suite.expect(NotchTimerRulerScale.selectionX(position: 1, width: 300) == 24
+               && NotchTimerRulerScale.selectionX(position: 90, width: 300) == 150
+               && NotchTimerRulerScale.selectionX(position: 180, width: 300) == 276,
+               "the endpoints keep their label insets and middle durations stay centered")
         suite.expect(NotchTimerRulerScale.minute(NotchTimerRulerScale.moving(15, by: 14)) == 14
                && NotchTimerRulerScale.minute(NotchTimerRulerScale.moving(15, by: -14)) == 16,
                "dragging the ruler by one tick changes one minute in the matching direction")
         for minute in [1, 5, 15, 30, 180] {
-            let offset = NotchTimerRulerScale.offset(of: minute, selected: 15)
+            let offset = NotchTimerRulerScale.offset(of: minute, position: 15)
             suite.expect(NotchTimerRulerScale.minute(NotchTimerRulerScale.moving(15, by: -offset)) == minute,
                    "clicking a drawn tick selects its own minute, with the same spacing used by dragging")
         }
@@ -1011,7 +1018,7 @@ enum NotchActivityTests {
     }
 
     private static func gateContracts(_ suite: TestSuite) {
-        let domain = "com.vorssaint.tests.notch-activities"
+        let domain = "com.noctier.tests.notch-activities"
         let defaults = UserDefaults(suiteName: domain)!
         defaults.removePersistentDomain(forName: domain)
         defer { defaults.removePersistentDomain(forName: domain) }

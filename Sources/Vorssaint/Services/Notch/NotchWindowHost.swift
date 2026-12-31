@@ -11,6 +11,8 @@ struct NotchFileDropActions {
     let accept: (NSPasteboard) -> Bool
     let exit: () -> Void
     var update: ((CGPoint) -> Bool)? = nil
+    /// A file drag from another app over the window's transparent margin.
+    var marginDrag: (() -> Void)? = nil
 }
 
 /// `depart` keeps the leaving content on screen while the shape closes
@@ -60,6 +62,8 @@ final class NotchWindowHost: NSObject, CAAnimationDelegate {
     private var restoresKeyAfterRelocation = false
     private var settledActions: [() -> Void] = []
     private(set) var targetSize: CGSize
+    /// The width the window keeps around an open island, whatever page it shows.
+    private var reservedWidth: CGFloat = 0
     private(set) var resizeCount = 0
     private(set) var concealedFrameChanges = 0
     private(set) var missionControlFrameProbeCount = 0
@@ -98,7 +102,7 @@ final class NotchWindowHost: NSObject, CAAnimationDelegate {
             return self.currentGeometry.screen.midX - self.panel.frame.minX - self.canvas.convert(CGPoint.zero, to: nil).x
         }
         canvas.fileDropEnded = { [weak self] in self?.fileDropDidEnd() }
-        canvas.setFloatingGap(geometry.floatingGap)
+        canvas.setSurfaceGeometry(geometry)
         canvas.layoutSubtreeIfNeeded()
         appliedFrame = panel.frame
         overlaySpace?.add(panel)
@@ -286,10 +290,11 @@ final class NotchWindowHost: NSObject, CAAnimationDelegate {
     func present(size: CGSize, geometry: NotchGeometry, animated: Bool, transitionContent: NotchContentTransition = .none,
                  quickAccess: NotchQuickAccessConfiguration? = nil, revealFromHidden: Bool = false,
                  hideWhenSettled: Bool = false, usesGlass: Bool = false, steady: Bool = false,
+                 reservedWidth: CGFloat? = nil,
                  reduceMotion: Bool = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion) {
         // Choosing the capsule or the notch redraws the island at once, even
         // at a size it already has.
-        canvas.setFloatingGap(geometry.floatingGap)
+        canvas.setSurfaceGeometry(geometry)
         hidesWhenSettled = hideWhenSettled
         if relocationHidden { panel.holdsWave = !hideWhenSettled }
         if hideWhenSettled {
@@ -326,8 +331,16 @@ final class NotchWindowHost: NSObject, CAAnimationDelegate {
         let gutter = quickAccessConfiguration == nil ? 0 : NotchQuickAccessLayout.gutter
         let bottom = quickAccessBottomInset(for: size, geometry: geometry)
         let frame = geometry.frame(for: CGSize(width: size.width + gutter * 2, height: size.height + bottom))
+        // A window that widens moves its left edge, and a cross-fade or slide
+        // under way keeps drawing the leaving page where that edge was: the
+        // player gave way to the wider gallery half the difference to one
+        // side. An open island keeps one width of window for every page, so
+        // only the island inside it changes size.
+        let reserved = (reservedWidth ?? 0).rounded(.up)
+        let changesReservation = reserved != self.reservedWidth
+        self.reservedWidth = reserved
         let changesFrame = revealing || relocationHidden || (hideWhenSettled && !canAnimate) || size != targetSize
-            || frame != previousFrame || (!isAnimating && panel.frame != appliedFrame)
+            || frame != previousFrame || changesReservation || (!isAnimating && panel.frame != appliedFrame)
         targetUsesGlass = usesGlass
         if canvas.backdropPresentation.stripHeight != geometry.stripHeight {
             canvas.backdropPresentation.stripHeight = geometry.stripHeight
@@ -351,7 +364,16 @@ final class NotchWindowHost: NSObject, CAAnimationDelegate {
             return
         }
         if canAnimate {
-            canvas.transitionContent(revealing ? .reveal : transitionContent)
+            // The departing fade follows the shape's own settle time rather
+            // than a fixed duration, so content never outlives its island.
+            var settle: CFTimeInterval? = nil
+            if !revealing, transitionContent == .dismiss {
+                let from = canvas.visibleSize ?? CGSize(width: targetSize.width, height: targetSize.height)
+                if from.width != size.width || from.height != size.height {
+                    settle = min(0.7, max(0.2, NotchMotion.settlingTime(from: from, to: size, steady: steady)))
+                }
+            }
+            canvas.transitionContent(revealing ? .reveal : transitionContent, settlingDuration: settle)
         } else if canTransition, !revealing, transitionContent == .slideNext || transitionContent == .slidePrevious {
             canvas.transitionContent(.replace)
         } else if animated && changesFrame && (revealing || transitionContent == .reveal) {
@@ -411,6 +433,7 @@ final class NotchWindowHost: NSObject, CAAnimationDelegate {
         if !revealing {
             envelope = CGSize(width: max(envelope.width, canvas.bounds.width), height: max(envelope.height, canvas.bounds.height))
         }
+        envelope.width = max(envelope.width, reserved)
         envelope = NotchMotion.reservation(envelope, centring: size)
         let reservedGutter = max(quickAccessContainer?.gutter ?? 0, gutter)
         let reservedBottom = max(quickAccessContainer?.bottomInset ?? 0, bottom)
@@ -494,8 +517,10 @@ final class NotchWindowHost: NSObject, CAAnimationDelegate {
             CATransaction.flush()
         }
         // A departing island is ordered out below; its released bounds are never shown.
+        let settled = CGSize(width: NotchMotion.reservation(CGSize(width: reservedWidth, height: 0), centring: targetSize).width,
+                             height: targetSize.height)
         let concealed = !hidesWhenSettled
-            && concealForFrameChange(to: reservedFrame(mainSize: targetSize, gutter: gutter, bottom: bottom), generation: generation)
+            && concealForFrameChange(to: reservedFrame(mainSize: settled, gutter: gutter, bottom: bottom), generation: generation)
         defer { if concealed { reinstateAfterFrameChange() } }
         guard generation == animationGeneration else { return }
         isAnimating = false
@@ -507,7 +532,7 @@ final class NotchWindowHost: NSObject, CAAnimationDelegate {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         canvas.setContentSize(targetSize)
-        setFrame(mainSize: targetSize, gutter: gutter, bottom: bottom)
+        setFrame(mainSize: settled, gutter: gutter, bottom: bottom)
         guard generation == animationGeneration else { CATransaction.commit(); return }
         configureQuickAccess()
         canvas.layoutSubtreeIfNeeded()
@@ -1047,7 +1072,7 @@ private final class NotchFrameProbe {
     func close() { window.orderOut(nil) }
 }
 
-final class NotchPanel: NSPanel, NotchWaveHold, ShelfPresentationWindow {
+final class NotchPanel: NSPanel, NotchWaveHold, NotchDecorativeMotionPause, ShelfPresentationWindow {
     static let overlayCollectionBehavior: NSWindow.CollectionBehavior = [
         .canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle
     ]
@@ -1072,6 +1097,14 @@ final class NotchPanel: NSPanel, NotchWaveHold, ShelfPresentationWindow {
             // that policy without briefly turning the arriving wave into dots.
             guard holdsWave || !isVisible else { return }
             NotificationCenter.default.post(name: NotchEqualizerView.holdWaveNotification, object: self)
+        }
+    }
+    /// Set while an app's own full screen covers this panel's display.
+    /// Decorative clocks rest instead of driving the window server at 30 Hz.
+    var pausesDecorativeMotion = false {
+        didSet {
+            guard pausesDecorativeMotion != oldValue else { return }
+            NotificationCenter.default.post(name: NotchDecorativeClock.pauseChangedNotification, object: self)
         }
     }
     override var canBecomeKey: Bool { acceptsKeyFocus }
@@ -1250,6 +1283,7 @@ private final class NotchCanvas: NSView {
     private let edgeMask = CALayer()
     private var restingGlass = false
     /// Nil hangs the island from the top edge; a capsule floats this far inside it.
+    private var minimumBodyWidth: CGFloat = 0
     private(set) var floatingGap: CGFloat?
     /// The size the silhouette's model path was drawn for.
     private var silhouetteSize = CGSize.zero
@@ -1365,8 +1399,10 @@ private final class NotchCanvas: NSView {
     /// Switching between the capsule and the hanging outline redraws the
     /// resting island at once. A capsule's outline goes all the way round:
     /// it floats clear of the screen's edge.
-    func setFloatingGap(_ gap: CGFloat?) {
-        guard floatingGap != gap else { return }
+    func setSurfaceGeometry(_ geometry: NotchGeometry) {
+        let gap = geometry.floatingGap
+        guard floatingGap != gap || minimumBodyWidth != geometry.minimumBodyWidth else { return }
+        minimumBodyWidth = geometry.minimumBodyWidth
         floatingGap = gap
         stopMotion()
         CATransaction.begin()
@@ -1423,6 +1459,14 @@ private final class NotchCanvas: NSView {
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
         guard containsVisiblePoint(convert(sender.draggingLocation, from: nil)) else {
             if acceptingDrag { acceptingDrag = false; dropActions?.exit() }
+            // Over this window's transparent margin the drag belongs to the window,
+            // and the global monitor that revealed the island hears nothing of it.
+            // The reveal is kept alive here, or it would drop away on the approach
+            // and come back only over the island itself.
+            if sender.draggingSource == nil,
+               sender.draggingPasteboard.types?.contains(.fileURL) == true {
+                dropActions?.marginDrag?()
+            }
             return []
         }
         let operation = acceptingDrag ? .copy : beginDrop(sender.draggingPasteboard, localSource: sender.draggingSource != nil)
@@ -1572,7 +1616,7 @@ private final class NotchCanvas: NSView {
     func silhouettePath(for size: CGSize, offset: CGFloat = 0) -> CGPath {
         var translation = CGAffineTransform(translationX: islandX(size) + offset - silhouette.frame.minX, y: 0)
         let path = NotchShape(attached: true, radius: NotchLayout.surfaceRadius(height: size.height),
-                              floatingGap: floatingGap)
+                              floatingGap: floatingGap, minimumBodyWidth: minimumBodyWidth)
             .path(in: CGRect(origin: .zero, size: size)).cgPath
         return path.copy(using: &translation) ?? path
     }
@@ -1700,7 +1744,8 @@ private final class NotchCanvas: NSView {
 
     deinit { backdropDisplayLink?.invalidate() }
 
-    func transitionContent(_ kind: NotchContentTransition, shapeSnaps: Bool = false) {
+    func transitionContent(_ kind: NotchContentTransition, shapeSnaps: Bool = false,
+                           settlingDuration: CFTimeInterval? = nil) {
         guard kind != .none else { return }
         let currentOpacity = contentVisibility.presentation()?.opacity ?? contentVisibility.opacity
         let presentedArrival = self.presentedArrival
@@ -1735,9 +1780,12 @@ private final class NotchCanvas: NSView {
             // needs its first frames drawn.
             let keyTimes: [NSNumber] = kind == .dismiss ? [0, 0.65, 1] : shapeSnaps ? [0, 0.25, 1] : [0, 0.35, 1]
             let duration: CFTimeInterval = kind == .dismiss ? 0.40 : shapeSnaps ? 0.2 : 0.45
+            // A dismissal's content motion runs the shape's own settle time,
+            // so content never outlives its island.
+            let fade = settlingDuration ?? duration
             animation.values = [start, start, 1]
             animation.keyTimes = keyTimes
-            animation.duration = duration
+            animation.duration = fade
             animation.calculationMode = .linear
             animation.timingFunctions = [CAMediaTimingFunction(name: .linear), CAMediaTimingFunction(name: .easeOut)]
             if kind == .depart {
@@ -1752,10 +1800,27 @@ private final class NotchCanvas: NSView {
                 animation.setValue(true, forKey: Self.departureKey)
             }
             contentVisibility.opacity = 1
-            contentVisibility.add(animation, forKey: "notch.opacity")
+            // A dismissal crossfades instead: masking the arriving content
+            // would hide the departing pixels the fade is keeping on screen.
+            if kind != .dismiss {
+                contentVisibility.add(animation, forKey: "notch.opacity")
+            }
+            if kind == .dismiss {
+                // The closing page fades and blurs out with the shape instead
+                // of vanishing in the frame that swaps the hosting view's
+                // content. Its fade runs the shape's own settle time, so the
+                // two end together however far the island travelled.
+                let transition = CATransition()
+                transition.type = .fade
+                transition.duration = fade
+                transition.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                host.layer?.add(transition, forKey: kCATransition)
+                beginDeparture(duration: fade, resuming: presentedArrival?.blur ?? 0)
+            }
             // A fade is not motion; a shape that snaps into place brings no
-            // blur or growth, and departing content only leaves.
-            if !shapeSnaps, kind != .depart {
+            // blur or growth, departing content only leaves, and a dismissal
+            // blurs through beginDeparture instead.
+            if !shapeSnaps, kind != .depart, kind != .dismiss {
                 beginArrival(opening: kind == .reveal, keyTimes: keyTimes, duration: duration,
                              resuming: start > 0 ? presentedArrival ?? (blur: 0, scale: 1) : nil)
             }
@@ -1867,6 +1932,32 @@ private final class NotchCanvas: NSView {
             arrival = Arrival(begin: begin, duration: duration, scale: scale)
             installArrivalScale()
         }
+        // A filter left in place, even at no radius, keeps an extra render pass.
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration) { [weak self] in
+            guard let self, self.arrivalGeneration == generation else { return }
+            self.endArrival()
+        }
+    }
+
+    /// Departing content blurs as it fades with the closing shape, and the
+    /// content that takes its place sharpens as it arrives: the arrival's
+    /// blur in reverse, over the same closing duration.
+    private func beginDeparture(duration: CFTimeInterval, resuming radius: CGFloat) {
+        guard let layer = host.layer, let filter = Self.makeArrivalBlur() else { return }
+        arrivalGeneration += 1
+        let generation = arrivalGeneration
+        let begin = layer.convertTime(CACurrentMediaTime(), from: nil)
+        layer.filters = [filter]
+        let blur = CAKeyframeAnimation(keyPath: "filters.\(Self.arrivalBlurName).inputRadius")
+        // The peak comes early, while the departing content is still mostly
+        // opaque, so its blur-out reads; it is back to zero by the end, so
+        // the arriving content fades in sharp.
+        blur.values = [radius, 12, 0]
+        blur.keyTimes = [0, 0.35, 1]
+        blur.timingFunctions = [CAMediaTimingFunction(name: .easeIn), CAMediaTimingFunction(name: .easeOut)]
+        blur.beginTime = begin
+        blur.duration = duration
+        layer.add(blur, forKey: Self.arrivalBlurKey)
         // A filter left in place, even at no radius, keeps an extra render pass.
         DispatchQueue.main.asyncAfter(deadline: .now() + duration) { [weak self] in
             guard let self, self.arrivalGeneration == generation else { return }

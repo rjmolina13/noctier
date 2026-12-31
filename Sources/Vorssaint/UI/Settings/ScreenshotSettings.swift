@@ -32,6 +32,8 @@ struct ScreenshotCaptureSettings: View {
     @AppStorage(DefaultsKey.screenshotLoupeDefaultZoom) private var loupeDefaultZoom = 1.0
     @AppStorage(DefaultsKey.screenshotLoupeSteppedZoomByDefault)
     private var steppedLoupeZoomByDefault = false
+    @AppStorage(DefaultsKey.screenshotEditorWheelZoom)
+    private var editorWheelZoom = false
     @AppStorage(DefaultsKey.screenshotDownscale) private var downscale = false
     @AppStorage(DefaultsKey.screenshotDelay) private var delay = 0
     @AppStorage(DefaultsKey.screenshotDefaultAction) private var defaultActionRaw = ""
@@ -76,7 +78,7 @@ struct ScreenshotCaptureSettings: View {
                     .foregroundStyle(.secondary)
                 if tool == .scrolling {
                     Toggle(strings.scrollingAutoScrollToggle, isOn: $autoScroll)
-                    Text(strings.scrollingAutoScrollCaption)
+                    Text(l10n.s.accessibilityNamed(strings.scrollingAutoScrollCaption, language: l10n.language))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     if autoScroll, !permissions.accessibility {
@@ -183,15 +185,19 @@ struct ScreenshotCaptureSettings: View {
                         Text(strings.loupeZoomOptionCaption)
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                        Toggle(strings.editorWheelZoomToggle, isOn: $editorWheelZoom)
+                        Text(strings.editorWheelZoomCaption)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                         previewPositionRow
                         previewFocusRow
-                        defaultActionRow
                     }
                     .disclosureIndent()
                 }
             }
 
             Section {
+                defaultActionRow
                 Toggle(strings.autoCopyToggle, isOn: autoCopyBinding)
                 Text(strings.autoCopyCaption)
                     .font(.caption)

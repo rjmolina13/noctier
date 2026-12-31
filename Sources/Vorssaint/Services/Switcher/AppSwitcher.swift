@@ -111,7 +111,7 @@ final class AppSwitcher: ObservableObject {
         var removals: Set<SwitcherWindowInventory.Removal> = []
         var environmentStillCurrent: (() -> Bool)?
     }
-    private let frontAppReadQueue = DispatchQueue(label: "com.vorssaint.switcher.front-app", qos: .userInitiated)
+    private let frontAppReadQueue = DispatchQueue(label: "com.noctier.switcher.front-app", qos: .userInitiated)
     private var sessionOrigin: SessionOrigin?
 
     // The tap lives on a dedicated thread: an active keyDown tap makes the
@@ -130,7 +130,7 @@ final class AppSwitcher: ObservableObject {
     private var tapLifecycleGeneration: UInt = 0
     /// Alive only while the Switcher's tap needs layout labels off main.
     private var keyboardLayoutObserver: NSObjectProtocol?
-    /// Registered only while the switcher takes macOS's keys over.
+    /// Registered while the switcher's tap is wanted, take-over or not.
     private lazy var secureInputWatch = SecureInputWatch { [weak self] enabled in
         self?.secureInputChanged(enabled)
     }
@@ -230,6 +230,8 @@ final class AppSwitcher: ObservableObject {
     /// Apps already asked to quit this session, so a repeated Q is ignored
     /// while a window closing through W is not.
     private var quittingPIDs: Set<pid_t> = []
+    /// Apps hidden with H in this session. Letting go on one leaves it hidden.
+    private var hiddenByLetterPIDs: Set<pid_t> = []
 
     // Virtual key codes handled during a session.
     private enum KeyCode {
@@ -291,13 +293,18 @@ final class AppSwitcher: ObservableObject {
             startObservingWake()
             installTap()
             // A live tap can pick up a shortcut change without rebuilding;
-            // apply here so the native hotkeys follow immediately.
+            // apply here so the native hotkeys follow immediately. Secure
+            // input blinds the tap whether or not macOS's keys are taken over,
+            // so its watch runs either way.
+            secureInputWatch.start()
             if !UserDefaults.standard.bool(forKey: DefaultsKey.switcherTakeOverSystemShortcuts) {
-                secureInputWatch.stop()
                 stopObservingExclusiveFullscreen()
-                restoreNativeHotkeys()
+                if IsSecureEventInputEnabled() {
+                    applyNativeHotkeySuppressionIfTapLive()
+                } else {
+                    restoreNativeHotkeys()
+                }
             } else {
-                secureInputWatch.start()
                 exclusiveFullscreenWatch.start()
                 applyNativeHotkeySuppressionIfTapLive()
             }
@@ -582,6 +589,7 @@ final class AppSwitcher: ObservableObject {
                 // Recording uses the focused AppKit field, even under secure
                 // input. Keep native keys out of its way while Carbon yields.
                 secureInputEnabled: IsSecureEventInputEnabled() && secureInputHotKeys.isEmpty && !capturing,
+                secureInputStandIn: IsSecureEventInputEnabled() && !secureInputHotKeys.isEmpty && !capturing,
                 exclusiveFullscreen: yieldsToExclusiveFullscreen,
                 appsShortcut: apps,
                 windowShortcut: windows,
@@ -661,7 +669,6 @@ final class AppSwitcher: ObservableObject {
         let (canStart, capturing) = routeLock.withLock { (routeCanStartSession, routeCapturing) }
         let wanted = SwitcherSupport.secureInputHotKeysWanted(
             canStartSession: canStart, capturingShortcut: capturing,
-            takeOverSystemShortcuts: UserDefaults.standard.bool(forKey: DefaultsKey.switcherTakeOverSystemShortcuts),
             secureInputEnabled: IsSecureEventInputEnabled(),
             registrationFailed: secureInputRegistrationFailed)
         // No Carbon stand-in either while a game owns the display: macOS's
@@ -1226,10 +1233,10 @@ final class AppSwitcher: ObservableObject {
         default:
             let text = printableSearchText(from: event)
             // The first letter typed is a command: W closes the highlighted
-            // window, Q quits its app, S pins the search field open so typing
-            // no longer needs the session's modifier held. Once a search is
-            // under way (or already pinned) every key belongs to the query,
-            // so all three letters can still be typed.
+            // window, Q quits its app, H hides it, S pins the search field open
+            // so typing no longer needs the session's modifier held. Once a
+            // search is under way (or already pinned) every key belongs to the
+            // query, so all four letters can still be typed.
             if searchQuery.isEmpty, !isSearchPinned,
                let action = SwitcherSupport.letterAction(typedCharacter: text, keyCode: keyCode, pinSearchEnabled: searchPinEnabled) {
                 // One window per press: holding the key down must never walk
@@ -1237,6 +1244,7 @@ final class AppSwitcher: ObservableObject {
                 if event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
                     switch action {
                     case .closeWindow, .quitApp: runProtectedLetterAction(action, claim: claim)
+                    case .hideApp: hideSelectedApp(claim: claim)
                     case .pinSearch: pinSearch()
                     }
                 }
@@ -1286,7 +1294,7 @@ final class AppSwitcher: ObservableObject {
                 discardPendingSessionStart(generation: generation, reason: "no_frontmost_app")
                 return
             }
-            let pid = app.processIdentifier
+            let pid = sessionPID(for: app)
             let useAppBundle = requested.scope == .frontmostApp
                 && (app.activationPolicy == .regular || pid == ProcessInfo.processInfo.processIdentifier)
             origin = SessionOrigin(generation: generation, pid: pid,
@@ -1357,6 +1365,12 @@ final class AppSwitcher: ObservableObject {
                              windowServerSnapshot: selection.list.activationSnapshot)
     }
 
+    private func sessionPID(for app: NSRunningApplication) -> pid_t {
+        let reportedPID = app.processIdentifier
+        if reportedPID > 0 { return reportedPID }
+        return WindowActivator.focusedApplicationPID(matching: app) ?? reportedPID
+    }
+
     private func usesIndividualWindows(_ scope: SwitcherSessionScope) -> Bool {
         guard scope == .allApps else { return scope == .allWindows }
         return !UserDefaults.standard.bool(forKey: DefaultsKey.switcherMergeTabs) && (simpleModeEnabled || !iconRowModeEnabled)
@@ -1374,7 +1388,7 @@ final class AppSwitcher: ObservableObject {
         let resume = { [weak self] (focus: CGWindowID?) in
             guard let self, self.isPendingStart(origin.generation) else { return }
             let latest = needsFocus ? tracker.frontAppFocus(for: origin.pid).latest : nil
-            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == origin.pid,
+            guard NSWorkspace.shared.frontmostApplication.map(self.sessionPID(for:)) == origin.pid,
                   latest?.confirmation == observation || latest?.windowID == focus else {
                 self.discardPendingSessionStart(generation: origin.generation, reason: "all_windows_source_changed")
                 return
@@ -1915,7 +1929,7 @@ final class AppSwitcher: ObservableObject {
         switch action {
         case .closeWindow: closeSelectedWindow { stillSelected() && claim() }
         case .quitApp: quitSelectedApp(target) { stillSelected() && claim() }
-        case .pinSearch: break
+        case .hideApp, .pinSearch: break
         }
     }
 
@@ -1932,6 +1946,20 @@ final class AppSwitcher: ObservableObject {
     private func closeSelectedWindow(claim: () -> Bool = { true }) {
         guard windows.indices.contains(selectedIndex) else { return }
         closeWindow(windows[selectedIndex], claim: claim)
+    }
+
+    /// Hides the app owning the selected window (⌘Tab → H) and keeps the
+    /// session open, like the system switcher. Hiding is undone by showing
+    /// the app again, so it needs no confirmation.
+    private func hideSelectedApp(claim: () -> Bool) {
+        guard windows.indices.contains(selectedIndex),
+              let target = sessionCloseTargets[windows[selectedIndex].id],
+              target.matches(windows[selectedIndex]), target.isCurrent,
+              target.app.processIdentifier != ProcessInfo.processInfo.processIdentifier,
+              claim() else { return }
+        if target.app.hide() || target.app.isHidden {
+            hiddenByLetterPIDs.insert(target.app.processIdentifier)
+        }
     }
 
     /// Asks the app owning the selected window to quit (⌘Tab → Q) and keeps the
@@ -2161,6 +2189,12 @@ final class AppSwitcher: ObservableObject {
             commitPendingForClose = true
             return
         }
+        // Letting go on an app just hidden with H must not show it again.
+        if windows.indices.contains(selectedIndex),
+           hiddenByLetterPIDs.contains(windows[selectedIndex].pid) {
+            endSession()
+            return
+        }
         // A window that was just closed is still listed for a moment; letting
         // go right after must land on what takes its place, never on it.
         let frontAppSession = sessionScope == .frontmostApp
@@ -2175,9 +2209,13 @@ final class AppSwitcher: ObservableObject {
         }
         // The current app supplied its own session list; the shared inventory can still be behind.
         let unavailableIDs = frontAppSession ? [] : Set(windows.filter { !windowInventory.contains($0) }.map(\.id))
+        // The selection is not hidden (checked above), so this only keeps the
+        // fallback for a vanished selection off an app hidden with H.
+        let hiddenIDs = Set(windows.filter { hiddenByLetterPIDs.contains($0.pid) }.map(\.id))
         let selection = SwitcherSupport.commitTargetID(itemIDs: windows.map(\.id),
                                                        selectedIndex: selectedIndex,
-                                                       closingItemIDs: closingItemIDs.union(unavailableIDs))
+                                                       closingItemIDs: closingItemIDs.union(unavailableIDs)
+                                                           .union(hiddenIDs))
             .flatMap { id in windows.first { $0.id == id } }
         var source = sessionSourceContext
         var previousWindowID = sessionStartWindowID
@@ -2210,6 +2248,8 @@ final class AppSwitcher: ObservableObject {
                 awaitsSourceDiscovery = grouped.awaitsDiscovery
             }
         }
+        // Returning to a source hidden with H would unhide it.
+        if let pid = source?.pid, hiddenByLetterPIDs.contains(pid) { source = nil }
         // The app that held the keyboard can be the source even without a listed window.
         let handoffSourcePID = sessionOrigin?.pid
         let quickCommit = routeLock.withLock { routeQuickWindowCommit }
@@ -2320,6 +2360,7 @@ final class AppSwitcher: ObservableObject {
         shiftBackChordDeadline = 0
         closingItemIDs = []
         quittingPIDs = []
+        hiddenByLetterPIDs = []
         commitPendingForClose = false
     }
 

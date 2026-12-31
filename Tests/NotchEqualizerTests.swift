@@ -2,21 +2,30 @@
 // Copyright (C) 2026 Vorssaint
 
 import AppKit
+import Combine
 import QuartzCore
 
 enum NotchEqualizerTests {
     /// Real native views and layers, with visibility supplied by a window
     /// that is never ordered onscreen. No player or user preference is touched.
-    private final class Window: NSWindow, NotchWaveHold {
+    private final class Window: NSWindow, NotchWaveHold, NotchDecorativeMotionPause {
         var shown = true
         var exposed = true
         var holdsWave = false
+        var pausesDecorativeMotion = false {
+            didSet {
+                guard pausesDecorativeMotion != oldValue else { return }
+                NotificationCenter.default.post(name: NotchDecorativeClock.pauseChangedNotification, object: self)
+            }
+        }
         override var isVisible: Bool { shown }
         override var occlusionState: NSWindow.OcclusionState { exposed ? [.visible] : [] }
         func notifyVisibility() {
             NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: self)
         }
     }
+
+    private final class Levels { @Published var value: [Double]? }
 
     static func run(expect: (Bool, String) -> Void) {
         let window = Window(contentRect: CGRect(x: 0, y: 0, width: 80, height: 40),
@@ -73,6 +82,22 @@ enum NotchEqualizerTests {
         expect(isStopped(), "ordered-out islands stay stopped across metadata updates")
         window.shown = true
         window.notifyVisibility()
+        let pausedLevels = Levels()
+        pausedLevels.value = [1, 1, 1, 1, 1, 1, 1]
+        window.pausesDecorativeMotion = true
+        expect(isStopped(), "a full-screen app covering the display stops music bars and rests them as dots")
+        view.configure(animates: true, bars: 7, barWidth: 2, height: 20, tint: .white,
+                       levels: pausedLevels.$value)
+        expect(isStopped(), "live audio levels stay stopped while a full-screen app covers the display")
+        window.holdsWave = true
+        expect(isStopped(), "a wave hold does not keep bars moving while paused for full screen")
+        window.holdsWave = false
+        window.pausesDecorativeMotion = false
+        expect(!view.isMoving && layers().allSatisfy { abs($0.bounds.height - 20) < 0.001 },
+               "leaving full screen resumes live audio bars")
+        configure()
+        expect(view.isMoving && view.motionStart == started,
+               "leaving full screen resumes music bars in the shared wave phase")
         container.isHidden = true
         expect(isStopped(), "hiding an ancestor stops music animation")
         container.isHidden = false
@@ -100,6 +125,45 @@ enum NotchEqualizerTests {
                    && layers().allSatisfy { $0.cornerRadius == 0.9 },
                    "music motion rises and falls within its reserved height with rounded ends")
         }
+        let levels = Levels()
+        func follow(_ animates: Bool = true) {
+            view.configure(animates: animates, bars: 7, barWidth: 2, height: 20, tint: .white,
+                           levels: animates ? levels.$value : nil)
+        }
+        func reads(_ level: Double) -> Bool {
+            !view.isMoving && heights().allSatisfy { abs($0 - max(2, 20 * CGFloat(0.1 + 0.9 * level))) < 0.0001 }
+        }
+        follow()
+        expect(view.isMoving, "bars waiting for the first level keep their usual motion")
+        levels.value = Array(repeating: 0.5, count: 7)
+        expect(reads(0.5), "the first level replaces the usual motion without a new configuration")
+        let followed = layers()
+        levels.value = Array(repeating: 1, count: 7)
+        expect(reads(1) && zip(followed, layers()).allSatisfy { $0 === $1 && $0.position == $1.position },
+               "each new level moves the same bars directly")
+        follow()
+        expect(reads(1), "a metadata update keeps the level on screen")
+        view.adopt(heights: Array(repeating: 7, count: 7))
+        levels.value = Array(repeating: 0.2, count: 7)
+        expect(heights().allSatisfy { $0 == 7 }, "a pose carried between displays holds against new levels")
+        view.releasePose()
+        levels.value = Array(repeating: 0.3, count: 7)
+        expect(reads(0.3), "a released pose follows the next level")
+        window.exposed = false
+        window.notifyVisibility()
+        levels.value = Array(repeating: 0.8, count: 7)
+        expect(isStopped(), "levels do not move bars nobody can see")
+        window.exposed = true
+        window.notifyVisibility()
+        expect(reads(0.8), "bars seen again show the latest level")
+        levels.value = nil
+        expect(view.isMoving, "losing the levels returns the bars to their usual motion")
+        levels.value = Array(repeating: 0.6, count: 7)
+        follow(false)
+        levels.value = Array(repeating: 0.9, count: 7)
+        expect(isStopped(), "paused bars let go of the levels and rest as dots")
+        configure()
+
         view.removeFromSuperview()
         expect(isStopped(), "removing the music surface ends its motion")
         container.addSubview(view)
@@ -207,8 +271,8 @@ enum NotchEqualizerTests {
         expect(wave.isMoving && wave.motionStart == phase
                && (wave.layer?.sublayers ?? []).allSatisfy { $0.bounds.height > $0.bounds.width },
                "a display change keeps the music wave drawn and in phase while the window is away")
-        wave.configure(animates: true, bars: 7, barWidth: 2, height: 20, tint: .white,
-                       levels: [1, 1, 1, 1, 1, 1, 1])
+        levels.value = Array(repeating: 1, count: 7)
+        wave.configure(animates: true, bars: 7, barWidth: 2, height: 20, tint: .white, levels: levels.$value)
         expect(wave.motionStart == phase
                && (wave.layer?.sublayers ?? []).allSatisfy { abs($0.bounds.height - 20) < 0.001 },
                "live levels keep updating the held wave without restarting its phase")

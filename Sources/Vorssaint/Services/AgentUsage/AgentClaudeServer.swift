@@ -11,6 +11,10 @@ import Foundation
 enum AgentClaudeServer {
     enum Failure: Error, Equatable {
         case missing, needsSignIn, outdated, unreachable
+        /// Signed in, yet Claude Code answered null for the limits and has never
+        /// saved any. It does not ask the account for them while nonessential
+        /// traffic is turned off, by the person or by an organization.
+        case noLimits
     }
     struct Summary: Equatable {
         let limits: AgentLimits
@@ -42,8 +46,31 @@ enum AgentClaudeServer {
         switch failure {
         case nil: return pageVisible ? freshness : backgroundFreshness
         case .unreachable?: return min(settledRetry, retryAfter * Double(1 << min(3, max(0, repeated - 1))))
+        // Waited out as a failed check is: the opt-out may go, or limits may come once the account is reached.
+        case .noLimits?: return interval(after: .unreachable, repeated: repeated, pageVisible: pageVisible)
         case .missing?, .needsSignIn?, .outdated?: return settledRetry
         }
+    }
+
+    /// The next time a window in `limits` may renew after `now`: past it the
+    /// reading says nothing about the new window, so the account is asked
+    /// again then instead of at the usual cadence. The Claude app's reading
+    /// can carry both the estimate the card counts down to and the latest
+    /// the session can end; each is a time to ask, the estimate first.
+    static func nextRenewal(_ limits: AgentLimits?, after now: Date) -> Date? {
+        (limits?.windows ?? []).flatMap { [$0.estimatedResetsAt, $0.resetsAt].compactMap { $0 } }.filter { $0 > now }.min()
+    }
+
+    /// Whether a finished Claude Code turn should ask the account now: its use
+    /// moved the limits. After an answer only Claude Code's own reuse window
+    /// holds it back, since a check within it would read the saved copy back.
+    /// After a failure the wait for it still holds, growing for one that keeps
+    /// recurring, as a Claude Code too old for the check's options never
+    /// answers: turns ending every minute do not keep starting Claude Code.
+    /// The refresh button asks at once regardless.
+    static func checksAfterTurn(lastAttempt: Date, failure: Failure?, repeated: Int = 1, now: Date) -> Bool {
+        let wait = failure == nil ? reuse : interval(after: failure, repeated: repeated, pageVisible: false)
+        return now.timeIntervalSince(lastAttempt) >= wait
     }
 
     /// Where Claude Code can be: where its installer, Homebrew and npm put
@@ -232,6 +259,10 @@ enum AgentClaudeServer {
                     if let fetched = saved.usageFetched, started.timeIntervalSince(fetched) > AgentClaudeServer.reuse {
                         return .failure(.unreachable)
                     }
+                    // Limits answered as null and none ever saved: Claude Code
+                    // has nothing to report, as when it does not ask the account.
+                    // A missing field or another value is no such answer and stays a failed check.
+                    if saved.usageFetched == nil, result["rate_limits"] is NSNull { return .failure(.noLimits) }
                     guard let reading = AgentClaudeServer.limits(result, observed: min(Date(), saved.usageFetched ?? Date()))
                     else { return .failure(.unreachable) }
                     return .success(Summary(limits: reading, identity: identity))

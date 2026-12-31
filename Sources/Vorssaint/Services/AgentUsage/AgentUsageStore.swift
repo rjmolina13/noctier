@@ -31,8 +31,11 @@ final class AgentUsageStore {
     private var registered: Set<String> = []
     /// Turns whose last step ended expecting more, by log file, with when.
     private var settled: [String: Date] = [:]
+    /// Antigravity turns waiting out a short post-DONE retry window before finishing.
+    private var deferredSettled: [String: (date: Date, finishes: Bool)] = [:]
     /// When a model last replied, by the log of the turn it counts toward.
     private var replies: [String: Date] = [:]
+    static let antigravitySettle: TimeInterval = 3.5
     /// Off while the logs are first read, so history never replays as news.
     var reportsTransitions = false
     /// A turn that ended longer ago than this is history found late, like a
@@ -129,12 +132,11 @@ final class AgentUsageStore {
             case .plan(let plan, let date):
                 // An archived session read again from its start holds an
                 // older plan than the one in use.
-                guard codexPlanObserved <= date else { continue }
-                codexPlan = plan
-                codexPlanObserved = date
+                updateCodexPlan(plan, observedAt: date)
             case .turnBegan(let date):
                 guard tracksTurns else { continue }
                 settled[file] = nil
+                deferredSettled[file] = nil
                 // A log rewritten in place is read again from its start; the
                 // turn it already holds keeps what its responses added, which
                 // the second reading skips as repeats.
@@ -157,6 +159,7 @@ final class AgentUsageStore {
             case .turnActive(let date):
                 guard tracksTurns else { continue }
                 settled[file] = nil
+                deferredSettled[file] = nil
                 let moment = date ?? modified
                 if var turn = turns[file] ?? waiting.removeValue(forKey: file) {
                     turn.lastActivity = max(turn.lastActivity, moment)
@@ -170,9 +173,19 @@ final class AgentUsageStore {
                 turn.lastActivity = max(turn.lastActivity, date)
                 turns[file] = turn
                 settled[file] = date
+            case .turnSettledDeferred(let date, let finishes):
+                guard tracksTurns, var turn = turns[file] ?? waiting.removeValue(forKey: file) else { continue }
+                turn.lastActivity = max(turn.lastActivity, date)
+                turns[file] = turn
+                if let existing = deferredSettled[file] {
+                    deferredSettled[file] = (max(existing.date, date), existing.finishes || finishes)
+                } else {
+                    deferredSettled[file] = (date, finishes)
+                }
             case .turnEnded(let date, let completed, let duration):
                 guard tracksTurns else { continue }
                 settled[file] = nil
+                deferredSettled[file] = nil
                 // A turn that went quiet on the way ends as the whole turn.
                 let quiet = waiting.removeValue(forKey: file)
                 guard let turn = turns.removeValue(forKey: file) ?? quiet, completed, reportsTransitions else { continue }
@@ -195,6 +208,7 @@ final class AgentUsageStore {
     func forget(file: String) -> Bool {
         waiting[file] = nil
         settled = settled.filter { $0.key != file && !$0.key.hasPrefix(file + "#") }
+        deferredSettled = deferredSettled.filter { $0.key != file && !$0.key.hasPrefix(file + "#") }
         var removed = turns.removeValue(forKey: file) != nil
         for key in turns.keys where key.hasPrefix(file + "#") {
             turns.removeValue(forKey: key)
@@ -420,6 +434,13 @@ final class AgentUsageStore {
         }
     }
 
+    /// Keeps plan changes ordered by when the account reported them.
+    func updateCodexPlan(_ plan: String, observedAt date: Date) {
+        guard codexPlanObserved <= date else { return }
+        codexPlan = plan
+        codexPlanObserved = date
+    }
+
     func clearLimits(_ provider: AgentProvider) {
         limits[provider] = nil
     }
@@ -450,6 +471,23 @@ final class AgentUsageStore {
             if turns.removeValue(forKey: file) != nil { removed = true }
         }
         return removed
+    }
+
+    /// Finalizes Antigravity turns whose deferred post-DONE quiet window elapsed.
+    func finishDeferredTurns(now: Date) -> (changed: Bool, events: [AgentUsageEvent]) {
+        var changed = false
+        var events: [AgentUsageEvent] = []
+        for (file, entry) in deferredSettled where now.timeIntervalSince(entry.date) >= Self.antigravitySettle {
+            deferredSettled[file] = nil
+            let quiet = waiting.removeValue(forKey: file)
+            guard let turn = turns.removeValue(forKey: file) ?? quiet else { continue }
+            changed = true
+            guard entry.finishes, reportsTransitions, now.timeIntervalSince(entry.date) <= Self.lateEnd else { continue }
+            events.append(.finished(provider: turn.provider,
+                                    duration: max(0, entry.date.timeIntervalSince(turn.started)),
+                                    cost: turn.cost, tokens: turn.tokens.total, project: turn.project))
+        }
+        return (changed, events)
     }
 
     /// A Claude session quit or killed in the middle of a turn, as when its
@@ -639,12 +677,29 @@ struct AgentLogRoot: Equatable {
         let claude = providers.contains(.claude) ? claudeProfile.logURLs(home: home).map {
             AgentLogRoot(provider: .claude, url: canonical($0))
         } : []
-        return claude + [(AgentProvider.codex, ".codex/sessions"), (.codex, ".codex/archived_sessions"),
+        var roots = claude + [(AgentProvider.codex, ".codex/sessions"), (.codex, ".codex/archived_sessions"),
          (.opencode, ".local/share/opencode"), (.copilot, ".copilot/session-state"),
-         (.cursor, ".cursor/projects")].compactMap { provider, path in
+         (.cursor, ".cursor/projects"),
+         (.antigravity, ".gemini/antigravity/brain"),
+         (.antigravity, ".gemini/antigravity-cli/brain"),
+         (.antigravity, ".gemini/antigravity-ide/brain"),
+         (.gemini, ".gemini/tmp")].compactMap { provider, path in
             guard providers.contains(provider) else { return nil }
             return AgentLogRoot(provider: provider, url: canonical(home.appending(path: path, directoryHint: .isDirectory)))
         }
+        // Orca launches OpenCode with an isolated account, which moves its data
+        // behind XDG_DATA_HOME. Each managed account keeps its own database.
+        if providers.contains(.opencode) {
+            let accounts = home.appending(path: "Library/Application Support/orca/managed-data-accounts/opencode",
+                                          directoryHint: .isDirectory)
+            let folders = (try? FileManager.default.contentsOfDirectory(
+                at: accounts, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
+            for folder in folders {
+                let data = folder.appending(path: "data/opencode", directoryHint: .isDirectory)
+                roots.append(AgentLogRoot(provider: .opencode, url: canonical(data)))
+            }
+        }
+        return roots
     }
 
     /// The path the file system reports for `url`; the path as given while
@@ -666,8 +721,17 @@ struct AgentLogRoot: Equatable {
         let prefix = url.path + "/"
         guard path.hasPrefix(prefix) else { return false }
         if provider == .opencode { return path == url.appending(path: AgentOpenCodeReader.database).path }
+        if provider == .gemini {
+            guard path.hasSuffix(".json") || path.hasSuffix(".jsonl") else { return false }
+            let parts = path.dropFirst(prefix.count).split(separator: "/", omittingEmptySubsequences: false)
+            return parts.count == 3 && !parts[0].isEmpty && parts[1] == "chats" && parts[2].hasPrefix("session-")
+        }
         guard path.hasSuffix(".jsonl") else { return false }
         let parts = path.dropFirst(prefix.count).split(separator: "/", omittingEmptySubsequences: false)
+        if provider == .antigravity {
+            return parts.count == 4 && !parts[0].isEmpty && parts[1] == ".system_generated"
+                && parts[2] == "logs" && parts[3] == "transcript.jsonl"
+        }
         if provider == .copilot {
             return parts.count == 2 && !parts[0].isEmpty && !parts[0].hasPrefix(".") && parts[1] == "events.jsonl"
         }
@@ -777,7 +841,12 @@ final class AgentLogCursor {
     let cursorAccess: CursorTranscriptAccess?
     /// Subagents report to a turn another file tracks.
     var tracksTurns: Bool {
-        provider == .claude ? parent == nil : (provider == .codex ? !state.codexSubagent : true)
+        switch provider {
+        case .claude: return parent == nil
+        case .codex: return !state.codexSubagent
+        case .antigravity: return !state.antigravitySubagent
+        default: return true
+        }
     }
     /// The session log a Claude subagent works for.
     let parent: String?
@@ -812,6 +881,15 @@ final class AgentLogCursor {
         let parent = provider == .claude ? AgentLogCursor.parent(of: path) : nil
         self.parent = parent
         if provider == .cursor { CursorReader.adopt(path: path, into: &state) }
+        if provider == .antigravity { AntigravityReader.adopt(path: path, into: &state) }
+        if provider == .gemini { GeminiReader.adopt(path: path, into: &state) }
+    }
+
+    func antigravityParent(among cursors: [String: AgentLogCursor]) -> String? {
+        guard provider == .antigravity, !state.antigravityRoot.isEmpty, !tracksTurns else { return nil }
+        return cursors.values
+            .filter { $0.provider == .antigravity && $0.tracksTurns && $0.state.session == state.antigravityRoot }
+            .max { $0.modified < $1.modified }?.path
     }
 
     /// The log whose turn a Codex subagent's responses count toward. It can
@@ -985,6 +1063,7 @@ enum AgentLogReader {
     static func isLog(_ path: String) -> Bool {
         let name = (path as NSString).lastPathComponent
         if name == AgentOpenCodeReader.database || name == AgentOpenCodeReader.database + "-wal" { return true }
+        if name.hasPrefix("session-") && name.hasSuffix(".json") { return true }
         return path.hasSuffix(".jsonl")
     }
 
@@ -1165,6 +1244,25 @@ enum AgentLogReader {
                 let sessions = (try? FileManager.default.contentsOfDirectory(
                     at: root.url, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
                 for session in sessions { include(session.appending(path: "events.jsonl"), from: root) }
+                continue
+            }
+            if root.provider == .antigravity {
+                let sessions = (try? FileManager.default.contentsOfDirectory(
+                    at: root.url, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
+                for session in sessions {
+                    include(session.appending(path: ".system_generated/logs/transcript.jsonl"), from: root)
+                }
+                continue
+            }
+            if root.provider == .gemini {
+                let hashes = (try? FileManager.default.contentsOfDirectory(
+                    at: root.url, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
+                for hash in hashes {
+                    let chats = hash.appending(path: "chats", directoryHint: .isDirectory)
+                    let files = (try? FileManager.default.contentsOfDirectory(
+                        at: chats, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
+                    for file in files { include(file, from: root) }
+                }
                 continue
             }
             guard let enumerator = FileManager.default.enumerator(at: root.url, includingPropertiesForKeys: keys,

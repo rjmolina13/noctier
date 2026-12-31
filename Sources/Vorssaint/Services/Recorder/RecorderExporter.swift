@@ -83,6 +83,7 @@ final class RecorderExporter {
             failure = await exportVideo(asset: asset,
                                         videoTrack: videoTrack,
                                         pointerURL: take.pointerURL,
+                                        windowMaskURL: take.windowMaskURL,
                                         document: document,
                                         trim: trim,
                                         sourceSize: sourceSize,
@@ -93,6 +94,7 @@ final class RecorderExporter {
             failure = await exportGIF(asset: asset,
                                       videoTrack: videoTrack,
                                       pointerURL: take.pointerURL,
+                                      windowMaskURL: take.windowMaskURL,
                                       document: document,
                                       sourceSize: sourceSize,
                                       to: staged,
@@ -146,6 +148,7 @@ final class RecorderExporter {
             let failure = await exportVideo(asset: asset,
                                             videoTrack: videoTrack,
                                             pointerURL: take.pointerURL,
+                                            windowMaskURL: take.windowMaskURL,
                                             document: document,
                                             trim: trim,
                                             sourceSize: sourceSize,
@@ -181,6 +184,7 @@ final class RecorderExporter {
     private func exportVideo(asset: AVURLAsset,
                              videoTrack: AVAssetTrack,
                              pointerURL: URL,
+                             windowMaskURL: URL,
                              document: RecorderEditDocument,
                              trim: RecorderSupport.Trim,
                              sourceSize: CGSize,
@@ -248,7 +252,8 @@ final class RecorderExporter {
                                              sourceSize: sourceSize,
                                              frameRate: frameRate,
                                              duration: duration,
-                                             outputScale: outputScale)
+                                             outputScale: outputScale,
+                                             windowMask: RecorderSupport.loadWindowMask(at: windowMaskURL))
         let composer = plan.map { RecorderComposer(plan: $0) }
         let outputSize = composer?.canvasSize
             ?? sharingPlan?.size
@@ -443,7 +448,7 @@ final class RecorderExporter {
                              cancelled: Cancellation,
                              next: @escaping () -> CMSampleBuffer?,
                              onAppended: @escaping () -> Void) async {
-        let queue = DispatchQueue(label: "com.vorssaint." + label, qos: .userInitiated)
+        let queue = DispatchQueue(label: "com.noctier." + label, qos: .userInitiated)
         await withCheckedContinuation { continuation in
             let finished = OnceFlag()
             // AVFoundation invokes this callback only on the serial queue above.
@@ -605,7 +610,7 @@ final class RecorderExporter {
             return nil
         }
         let directory = cache
-            .appendingPathComponent(Bundle.main.bundleIdentifier ?? "com.vorssaint.utils",
+            .appendingPathComponent(Bundle.main.bundleIdentifier ?? "com.noctier.app",
                                     isDirectory: true)
             .appendingPathComponent("Temporary Recording Uploads", isDirectory: true)
         do {
@@ -674,6 +679,7 @@ final class RecorderExporter {
     private func exportGIF(asset: AVURLAsset,
                            videoTrack: AVAssetTrack,
                            pointerURL: URL,
+                           windowMaskURL: URL,
                            document: RecorderEditDocument,
                            sourceSize: CGSize,
                            to destination: URL,
@@ -706,7 +712,8 @@ final class RecorderExporter {
                                              frameRate: frameRate,
                                              duration: duration,
                                              outputScale: CGFloat(document.outputScale(for: .gif)),
-                                             outputFormat: .gif)
+                                             outputFormat: .gif,
+                                             windowMask: RecorderSupport.loadWindowMask(at: windowMaskURL))
         let composer = plan.map { RecorderComposer(plan: $0) }
         // GIF dimensions are independent of the video bitrate and size preset.
         let canvas = composer?.canvasSize

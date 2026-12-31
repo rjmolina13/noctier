@@ -94,6 +94,7 @@ enum NotchHoverTests {
         var hiddenInFullscreen = false
         var fullscreenCompact: Bool { hiddenInFullscreen && !expanded && !peeking }
         var showsSystemFeedback = true, routesNotices = true, routesShelf = true, revealsShelfDrag = true
+        var namesNewSongs = true
         /// Hidden until hover and set to show activity, as Settings has it.
         var hiddenShowsActivity = false
         var running = true, suspended = false, inside = false, hoverEmphasized = false
@@ -167,9 +168,10 @@ enum NotchHoverTests {
         }
         var openings = 0, closures = 0, feedbacks = 0
         var requestedModule: NotchModule?
-        func open(_ module: NotchModule? = nil, takeFocus: Bool) {
+        func open(_ module: NotchModule? = nil, takeFocus: Bool, feedback: Bool = true) {
             requestedModule = module
             openings += 1; expanded = true; openedByHover = !takeFocus
+            if feedback { provideHapticFeedback() }
             hoverState.open(); hoverWork?.cancel(); hoverWork = nil
             updateBounds()
         }
@@ -1175,8 +1177,8 @@ enum NotchHoverTests {
         active.compactActivity = .music
         active.hover(true)
         DispatchQueue.main.advance(0.26)
-        expect(active.openings == 1 && active.requestedModule == nil,
-               "hover opens without naming a page, so the island's own reopening rule decides")
+        expect(active.openings == 1 && active.requestedModule == nil && active.feedbacks == 0,
+               "hover opens without naming a page or tapping the trackpad")
 
         let returning = fixture()
         returning.hover(true)
@@ -1194,7 +1196,7 @@ enum NotchHoverTests {
         UserDefaults.standard.closeDelay = 2.0
         preview.hover(true)
         DispatchQueue.main.advance(0.26)
-        suite.expect(preview.peeking && preview.openings == 0 && preview.feedbacks == 1 && preview.hoverWork == nil,
+        suite.expect(preview.peeking && preview.openings == 0 && preview.feedbacks == 0 && preview.hoverWork == nil,
                "preview-only mode responds promptly without expanding the panel")
         leave(preview)
         DispatchQueue.main.advance(0.13)
@@ -1752,6 +1754,18 @@ enum NotchHoverTests {
         DispatchQueue.main.advance(4.01)
         expect(!unattended.capsuleMusicTitleShown && !unattended.musicStripNamed,
                "with no pointer on it, the capsule lets the name go after its moment")
+        // New track off keeps the capsule to its cover and bars (#3573),
+        // while a rest on the cover still names the song.
+        let quiet = strip(false, capsule: true)
+        quiet.namesNewSongs = false
+        quiet.hover(true)
+        quiet.nameCapsuleSong()
+        expect(!quiet.capsuleMusicTitleShown && quiet.musicTitleWork == nil,
+               "with New track off a new song is not named in the capsule")
+        quiet.hoverMusicStrip(.cover, entered: true)
+        DispatchQueue.main.advance(NotchMusicStripLayout.namingDelay + 0.01)
+        expect(quiet.musicStripNamesSong, "with New track off a rest on the cover still names the song")
+        leave(quiet)
 
         // The song a skip held goes back to the live one, which a named strip fits.
         let releasing = strip(true)
@@ -1870,7 +1884,7 @@ enum NotchHoverTests {
             DispatchQueue.main.advance(0.20)
             expect(!service.noticeExpanded && service.openings == 0, "the preview honors the activation delay")
             DispatchQueue.main.advance(0.06)
-            expect(service.noticeExpanded && service.openings == 0 && service.feedbacks == 1 && service.hoverWork == nil,
+            expect(service.noticeExpanded && service.openings == 0 && service.feedbacks == 0 && service.hoverWork == nil,
                    "a deliberate hover opens the whole message in place rather than the island's page")
             expect(service.surfaceSize.width == service.geometry.notificationPreviewWidth
                    && service.surfaceSize.height > service.geometry.notice.height,

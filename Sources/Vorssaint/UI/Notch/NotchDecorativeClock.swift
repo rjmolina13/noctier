@@ -14,6 +14,7 @@ final class NotchDecorativeClock {
     /// The most steps a second. A display that cannot divide its refresh rate
     /// down to it steps a little less often.
     static let rate: Float = 30
+    static let pauseChangedNotification = Notification.Name("NotchDecorativeMotionPauseChanged")
 
     private let step: (CFTimeInterval) -> Void
     private var link: CADisplayLink?
@@ -30,11 +31,11 @@ final class NotchDecorativeClock {
     var displayLink: CADisplayLink? { link }
 
     /// Steps in time with the display that shows `view`.
-    func start(in view: NSView) {
+    func start(in view: NSView, maximumRate: Float = NotchDecorativeClock.rate) {
         guard link == nil else { return }
         let link = view.displayLink(target: Target(clock: self), selector: #selector(Target.fire(_:)))
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: Self.rate / 2, maximum: Self.rate,
-                                                        preferred: Self.rate)
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: maximumRate / 2, maximum: maximumRate,
+                                                        preferred: maximumRate)
         link.add(to: .main, forMode: .common)
         self.link = link
     }
@@ -72,4 +73,12 @@ final class NotchDecorativeClock {
         let progress = (cycle < 0 ? cycle + period : cycle) / period
         return sin(.pi / 2 * progress)
     }
+}
+
+/// A window covered by an app's own full screen (such as a borderless game
+/// or video player). Decorative clocks rest on that display even when the
+/// island stays visible above full screen, so steady redraws do not force
+/// the window server to composite every frame.
+protocol NotchDecorativeMotionPause: AnyObject {
+    var pausesDecorativeMotion: Bool { get }
 }

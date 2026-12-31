@@ -25,7 +25,10 @@ struct RecordingShareRecord: Codable, Equatable, Identifiable {
     let deleteToken: String
 
     var url: URL {
-        endpoint.appendingPathComponent("s", isDirectory: true)
+        if endpoint.isFileURL {
+            return endpoint.appendingPathComponent(id, isDirectory: false)
+        }
+        return endpoint.appendingPathComponent("s", isDirectory: true)
             .appendingPathComponent(id, isDirectory: false)
     }
 }
@@ -45,8 +48,8 @@ enum RecordingSharingSupport {
         let audioBitRate: Int
     }
 
-    static let productionEndpoint = URL(string: "https://screenshots.vorssaint.com")!
-    static let developerBundleIdentifier = "com.vorssaint.utils.dev"
+    static let productionEndpoint = URL(string: "https://github.com/rjmolina13/noctier")!
+    static let developerBundleIdentifier = "com.noctier.app.dev"
     /// Leaves transport headroom below the public 100 MB request ceiling.
     static let maximumUploadBytes = 96_000_000
     static let targetUploadBytes = 90_000_000

@@ -53,6 +53,7 @@ private final class SettingsDirectoryCache {
 /// Settings window with named tools in the sidebar. The detail keeps each
 /// tool's existing settings and section anchor.
 struct SettingsView: View {
+    let mediaFilePicker: MenuPanelFilePicker
     @State private var mediaHost = MediaWorkspaceHost()
     @ObservedObject private var l10n = L10n.shared
     @ObservedObject private var router = SettingsRouter.shared
@@ -226,23 +227,16 @@ struct SettingsView: View {
         }
     }
 
-    /// macOS 27 backs the pinned sidebar search field with a hard top scroll
-    /// edge, so rows fade out cleanly under it. On macOS 26 that effect does
-    /// not render inside split-view sidebars and the pinned field has no
-    /// backing of its own, so rows slid legibly across the placeholder
-    /// (issues #183, #254); there the field lives on a fixed header above the
-    /// list, where rows can never reach it. Earlier systems keep the classic
-    /// opaque sidebar chrome.
+    /// From macOS 26 the pinned system search field has no opaque backing in
+    /// a split-view sidebar, so scrolled rows stay legible behind and above
+    /// it (issues #183, #254); macOS 27's hard top scroll edge does not cover
+    /// it either. There the field lives on a fixed header above the list, as
+    /// in System Settings, where rows can never reach it. Earlier systems keep
+    /// the classic opaque sidebar chrome.
     @ViewBuilder
     private func sidebar(searchResults: SearchResultsSnapshot) -> some View {
 #if compiler(>=6.2)
-        if #available(macOS 27, *) {
-            sidebarList(searchResults: searchResults)
-                .searchable(text: $searchQuery,
-                            placement: .sidebar,
-                            prompt: l10n.s.settingsSearchPlaceholder)
-                .scrollEdgeEffectStyle(.hard, for: .top)
-        } else if #available(macOS 26, *) {
+        if #available(macOS 26, *) {
             VStack(spacing: 0) {
                 SidebarSearchField(query: $searchQuery, isFocused: $sidebarSearchFocused)
                 sidebarList(searchResults: searchResults)
@@ -605,11 +599,13 @@ struct SettingsView: View {
         case .uninstaller: UninstallerView()
         case .killProcess: KillProcessView()
         case .portManager: PortManagerView()
+        case .menuBarTray: MenuBarTraySettings()
         case .urlCleaner: URLCleanerSettings()
         case .cleaner: CleanerSettings()
         case .homebrew: HomebrewSettings()
         case .appUpdates: AppUpdatesSettings()
-        case .media: MediaSettings(host: mediaHost)
+        case .media:
+            MediaSettings(host: mediaHost).environment(\.menuPanelFilePicker, mediaFilePicker)
         case .clipboard: ClipboardSettings()
         case .quickTools: QuickToolsSettings()
         case .screenshot: ScreenCaptureSettings()
@@ -788,6 +784,14 @@ struct AboutSettings: View {
                 }
                 Link(l10n.s.viewOnGitHub, destination: AppInfo.repositoryURL)
             }
+            HStack(spacing: 4) {
+                Text(l10n.s.aboutForkPrefix)
+                Link("Vorssaint", destination: AppInfo.upstreamRepositoryURL)
+                Text("·")
+                Link("GPL-3.0-or-later", destination: AppInfo.licenseURL)
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
             Text(AppInfo.copyright)
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
@@ -1076,14 +1080,27 @@ struct PermissionRow: View {
         }
     }
 
+    private var accessibilityPresentation: AccessibilityPermissionNaming.Presentation {
+        AccessibilityPermissionNaming.currentPresentation(
+            language: l10n.language,
+            localizedLegacy: l10n.s.permissionAccessibility,
+            scope: permissions.accessibilityScope,
+            guide: guide)
+    }
+
     private var name: String {
         switch kind {
-        case .accessibility: return Permissions.supportsScopedAccess
-            ? guide.appControlTitle : l10n.s.permissionAccessibility
+        case .accessibility: return accessibilityPresentation.name
         case .screenRecording: return l10n.s.permissionScreenRecording
         case .microphone:
             return FeatureStrings.recorder(l10n.language).microphonePermissionName
         }
+    }
+
+    private var instruction: String? {
+        guard kind == .accessibility else { return nil }
+        let presentation = accessibilityPresentation
+        return presentation.instruction ?? presentation.partialHint
     }
 
     var body: some View {
@@ -1099,8 +1116,8 @@ struct PermissionRow: View {
                     .foregroundStyle(granted && !partial ? .green : .orange)
             }
             if !granted || partial {
-                if kind == .accessibility, Permissions.supportsScopedAccess {
-                    Text(guide.appControlInstructions)
+                if let instruction {
+                    Text(instruction)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -1143,21 +1160,7 @@ struct PermissionRow: View {
     }
 }
 
-/// Secure Event Input blocks every synthetic keystroke. Typing a snippet
-/// trigger then does nothing at all, while the snippet library and the
-/// Command Bar's typing actions beep; none of the four paths says what is
-/// wrong or who is holding it. It also hides every key from the switcher's
-/// tap, so the switcher hands ⌘Tab back to macOS for as long as it lasts and
-/// the macOS switcher shows up instead. This row is the only place the app
-/// explains either. macOS never names the holder, only the app that was
-/// active when it turned on, so the row offers that app as a lead rather than
-/// as the holder.
-///
-/// Every call site instantiates it only once secure input is on, and the
-/// snippets and switcher pages wait for their own toggles as well, so the
-/// `.off` branch below is there to keep the switch exhaustive and for nothing
-/// else. What drives the feature is the polling demand on each page; see
-/// `SecureInputObservation`.
+/// Shows the effect on the current feature and treats the recorded app as a possible holder.
 struct SecureInputRow: View {
     /// What secure input blocks on the page showing the row, which is what
     /// its caption has to explain.
@@ -1166,6 +1169,8 @@ struct SecureInputRow: View {
         case typing
         /// The switcher's shortcuts, which macOS's own switcher then answers.
         case switcher
+        /// Window switching works through stand-ins, and the letter actions are suspended.
+        case switcherLimited
     }
 
     var blocking: Blocked = .typing
@@ -1174,27 +1179,30 @@ struct SecureInputRow: View {
 
     var body: some View {
         let switcher = blocking == .switcher
+        let limited = blocking == .switcherLimited
         switch monitor.holder {
         case .off:
             EmptyView()
         case .app(let name, _):
-            row(caption: String(format: switcher ? l10n.s.secureInputSwitcherHeldFormat
-                                                 : l10n.s.secureInputHeldFormat, name)) {
+            let caption = limited ? l10n.s.secureInputSwitcherLimited
+                : String(format: switcher ? l10n.s.secureInputSwitcherHeldFormat : l10n.s.secureInputHeldFormat, name)
+            let detail = limited ? String(format: l10n.s.secureInputSwitcherLimitedAppFormat, name) : nil
+            row(caption: caption, detail: detail) {
                 Button(String(format: l10n.s.secureInputRevealFormat, name)) {
                     monitor.revealHolder()
                 }
                 .controlSize(.small)
             }
         case .unattributed:
-            row(caption: switcher ? l10n.s.secureInputSwitcherUnattributed
-                                  : l10n.s.secureInputUnattributed) { EmptyView() }
+            row(caption: limited ? l10n.s.secureInputSwitcherLimited
+                : switcher ? l10n.s.secureInputSwitcherUnattributed : l10n.s.secureInputUnattributed) { EmptyView() }
         case .unknown:
-            row(caption: switcher ? l10n.s.secureInputSwitcherUnidentified
-                                  : l10n.s.secureInputUnidentified) { EmptyView() }
+            row(caption: limited ? l10n.s.secureInputSwitcherLimited
+                : switcher ? l10n.s.secureInputSwitcherUnidentified : l10n.s.secureInputUnidentified) { EmptyView() }
         }
     }
 
-    private func row<Action: View>(caption: String,
+    private func row<Action: View>(caption: String, detail: String? = nil,
                                    @ViewBuilder action: () -> Action) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
@@ -1203,10 +1211,13 @@ struct SecureInputRow: View {
                 Text(l10n.s.secureInputTitle)
                 Spacer()
             }
-            Text(caption)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            Group {
+                Text(caption)
+                if let detail { Text(detail) }
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
             action()
         }
     }

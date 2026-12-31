@@ -10,6 +10,7 @@ struct BrightnessSection: View {
     @ObservedObject private var l10n = L10n.shared
     @ObservedObject private var service = BrightnessService.shared
     @ObservedObject private var permissions = Permissions.shared
+    @ObservedObject private var extraBrightness = ExtraBrightnessService.shared
     @AppStorage(DefaultsKey.brightnessOSDEnabled) private var brightnessOSDEnabled = false
     @AppStorage(DefaultsKey.brightnessKeysEnabled) private var brightnessKeysEnabled = false
     @State private var optionsExpanded = false
@@ -50,7 +51,7 @@ struct BrightnessSection: View {
                             service.syncWithPreferences()
                         }
                 }
-                if AppFeature.extraBrightness.isAvailable {
+                if AppFeature.extraBrightness.isAvailable, extraBrightness.supported {
                     Divider()
                     ExtraBrightnessPanelToggle()
                 }
@@ -61,6 +62,7 @@ struct BrightnessSection: View {
             .onAppear {
                 service.refresh()
                 service.refreshKeyboardLight()
+                extraBrightness.syncWithPreferences()
             }
         }
     }
@@ -137,15 +139,15 @@ struct BrightnessSection: View {
                 }
                 DisplayPowerButton(display: display, compact: true)
             }
-            if display.isActive, display.method != nil {
-                Slider(value: brightnessBinding(display), in: 0...1)
-                    .controlSize(.small)
-                    .disabled(service.isDisplayPending(display.id))
-                    .accessibilityLabel(display.label)
-            }
+            Slider(value: brightnessBinding(display), in: 0...1)
+                .controlSize(.small)
+                .disabled(!display.isActive || display.method == nil
+                    || service.isDisplayPending(display.id))
+                .accessibilityLabel(display.label)
             SoftwareDimmingButton(display: display, compact: true)
-            if display.isActive, let audio = display.audio {
+            if let audio = display.audio {
                 MonitorSpeakerVolumeRow(displayName: display.label, audio: audio, strings: strings, compact: true)
+                    .disabled(!display.isActive)
             }
         }
     }
@@ -348,10 +350,8 @@ private struct ExtraBrightnessPanelToggle: View {
             .font(.system(size: 10.5, weight: .medium))
             .toggleStyle(.switch)
             .controlSize(.mini)
-            .disabled(!service.supported && !enabled)
-            .help(service.supported ? l10n.s.extraBrightnessCaption : l10n.s.extraBrightnessUnsupported)
+            .help(l10n.s.extraBrightnessCaption)
             .onChange(of: enabled) { _, _ in service.syncWithPreferences() }
-            .onAppear { service.syncWithPreferences() }
     }
 }
 

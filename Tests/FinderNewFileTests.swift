@@ -18,7 +18,7 @@ enum FinderNewFileTests {
         checkVolumeWatcherThreads(suite)
         checkVolumeWatcher(suite)
         checkAtomicPublication(suite)
-        let extensionID = "com.vorssaint.utils.dev.finder-new-file"
+        let extensionID = "com.noctier.app.dev.finder-new-file"
         func ignored(_ output: String) -> Bool {
             FinderNewFileExtensionElection.isIgnored(output, identifier: extensionID)
         }
@@ -33,7 +33,7 @@ enum FinderNewFileTests {
                      "superseded copies are harmless but enabled copies are not")
         suite.expect(ignored(" (0 plug-ins)") && ignored("")
                      && !ignored("unexpected response")
-                     && !ignored("-    com.vorssaint.utils.finder-new-file(1.0)\n (1 plug-in)"),
+                     && !ignored("-    com.noctier.app.finder-new-file(1.0)\n (1 plug-in)"),
                      "only a successful empty or exact-identifier query confirms no active extension")
 
         var commands: [[String]] = []
@@ -79,7 +79,7 @@ enum FinderNewFileTests {
         }
 
         let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("vorssaint-new-file-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("noctier-new-file-\(UUID().uuidString)", isDirectory: true)
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             defer { try? FileManager.default.removeItem(at: directory) }
@@ -487,7 +487,7 @@ enum FinderNewFileTests {
         let renamed = URL(fileURLWithPath: "/Volumes/Team Share", isDirectory: true)
         let disk = URL(fileURLWithPath: "/Volumes/External", isDirectory: true)
         let center = NotificationCenter()
-        let kernelEvent = "com.vorssaint.tests.finder-volumes.\(UUID().uuidString)"
+        let kernelEvent = "com.noctier.tests.finder-volumes.\(UUID().uuidString)"
         var mounted: [URL] = []
         var reads = 0
         var applied: [Set<URL>] = []

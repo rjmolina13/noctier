@@ -89,6 +89,10 @@ enum LocalizationFeatureContractTests {
             suite.expect([strings.secureInputSwitcherHeldFormat, strings.secureInputSwitcherUnattributed,
                           strings.secureInputSwitcherUnidentified].allSatisfy { $0.contains("⌘Tab") },
                    "\(prefix) switcher secure input copy names ⌘Tab")
+            expectFormat(strings.secureInputSwitcherLimitedAppFormat, ["@"],
+                         "\(prefix) limited switcher secure input holder format")
+            suite.expect(["W", "Q", "S"].allSatisfy { strings.secureInputSwitcherLimited.contains($0) },
+                         "\(prefix) limited switcher notice names the suspended shortcuts")
             // macOS records the app that was active when secure input turned
             // on, never the one holding it, so the switcher page gives the
             // typing pages' advice for the same state and offers that app in
@@ -232,6 +236,16 @@ enum LocalizationFeatureContractTests {
             suite.expect(!previewApps.dockAppScopeCaption.isEmpty
                    && previewApps.dockAppScopeCaption != previewApps.caption,
                    "\(prefix) Dock icon filtering and pausing thumbnail capture have distinct explanations")
+            suite.expect(previewApps.pauseCaption(for: DefaultsKey.windowPreviewExcludedApps, dockPreviewEnabled: true)
+                       == "\(previewApps.caption)\n\(previewApps.hideDockPreviewHint)"
+                   && previewApps.hideDockPreviewHint.contains(FeatureStrings.quitProtection(language).appScope)
+                   && !previewApps.hideDockPreviewHint.contains("—"),
+                   "\(prefix) the Dock pause list names the picker that hides an app's preview")
+            suite.expect(previewApps.pauseCaption(for: DefaultsKey.windowPreviewExcludedApps, dockPreviewEnabled: false)
+                       == previewApps.caption
+                   && previewApps.pauseCaption(for: DefaultsKey.switcherPreviewExcludedApps, dockPreviewEnabled: true)
+                       == previewApps.caption,
+                   "\(prefix) the pause list leaves out the picker where the page does not show it")
             suite.expect(!strings.dockPreviewCurrentSpaceOnlyCaption.isEmpty
                    && !strings.dockPreviewCurrentSpaceOnlyCaption.contains("—")
                    && strings.dockPreviewCurrentSpaceOnlyCaption != strings.switcherCurrentSpaceOnlyCaption,
@@ -256,6 +270,7 @@ enum LocalizationFeatureContractTests {
                    "\(prefix) the cross-app switcher shortcut is named for apps, not after the window switcher")
             suite.expect(!strings.networkApps.isEmpty, "\(prefix) network app usage title is present")
             suite.expect(!strings.networkAppsIdle.isEmpty, "\(prefix) network app idle text is present")
+            suite.expect(!strings.networkAppsUnavailable.isEmpty, "\(prefix) network app unavailable text is present")
             suite.expect(!strings.monitorOpenActivityMonitor.isEmpty
                    && !strings.monitorOpenActivityMonitor.contains("—"),
                    "\(prefix) Activity Monitor action is present without em dash")
@@ -292,6 +307,7 @@ enum LocalizationFeatureContractTests {
             suite.expect(ocrStrings.allSatisfy { !$0.isEmpty && !$0.contains("—") },
                    "\(prefix) screen OCR strings are present without em dash")
             let cleaningStrings = [strings.cleaningKeepScreenVisibleToggle, strings.cleaningKeepScreenVisibleCaption,
+                                   strings.cleaningBuiltInOnlyToggle, strings.cleaningBuiltInOnlyCaption,
                                    strings.cleaningStartNow, strings.cleaningOverlayTitle,
                                    strings.cleaningOverlaySubtitle, strings.cleaningOverlayUnlock,
                                    strings.cleaningOverlayMouseHint, strings.cleaningPanelCaption]
@@ -423,7 +439,7 @@ enum LocalizationFeatureContractTests {
         for language in AppLanguage.allCases {
             let code = language == .enUS ? "en" : language.rawValue
             suite.expect(bundleLocalizations.contains(code), "Info.plist declares \(code) as a bundle localization")
-            let finderName = "Vorssaint · " + FeatureStrings.finderNewFile(language).title
+            let finderName = "Noctier · " + FeatureStrings.finderNewFile(language).title
             suite.expect(infoStrings("Resources/FinderNewFileExtension", code) == ["CFBundleDisplayName": finderName],
                          "the \(code) extension name agrees with the Finder menu")
             let prompts = language == .enUS
@@ -472,10 +488,10 @@ enum LocalizationFeatureContractTests {
         // that is registered under the other name, and fan control would just
         // never answer.
         let helperTemplate = (try? String(
-            contentsOfFile: "Resources/com.vorssaint.utils.fan-control.plist",
+            contentsOfFile: "Resources/com.noctier.app.fan-control.plist",
             encoding: .utf8)) ?? ""
         suite.expect(!helperTemplate.isEmpty, "the helper template reads back")
-        let releaseHelperID = "com.vorssaint.utils.fan-control"
+        let releaseHelperID = "com.noctier.app.fan-control"
         let mentions = helperTemplate.components(separatedBy: releaseHelperID).count - 1
         suite.expect(mentions == 3,
                "the helper template names the release service exactly where the build rewrites it (\(mentions))")

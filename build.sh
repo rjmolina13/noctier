@@ -27,32 +27,38 @@ trap cleanup EXIT
 trap 'exit 1' INT TERM HUP
 
 # Flags: --dev builds the local-only "Vorssaint (Developer)" variant (its own
-# bundle id, so it coexists with the official app); --install puts it in /Applications.
+# bundle id, so it coexists with the official app); --install puts it in /Applications;
+# --reset-permissions resets macOS TCC grants for the bundle id; --relaunch stops
+# any running instance and opens the resulting app bundle.
 DEV=0
 INSTALL=0
+RESET_PERMISSIONS=0
+RELAUNCH=0
 TEST=0
 TEST_ARGS=()
 for arg in "$@"; do
     case "$arg" in
-        --dev)     DEV=1 ;;
-        --install) INSTALL=1 ;;
-        --test)    TEST=1 ;;
-        --test-suite=*) TEST=1; TEST_ARGS+=("--suite=${arg#*=}") ;;
-        --list-tests) TEST=1; TEST_ARGS+=(--list) ;;
+        --dev)               DEV=1 ;;
+        --install)           INSTALL=1 ;;
+        --reset-permissions) RESET_PERMISSIONS=1 ;;
+        --relaunch)          RELAUNCH=1 ;;
+        --test)              TEST=1 ;;
+        --test-suite=*)      TEST=1; TEST_ARGS+=("--suite=${arg#*=}") ;;
+        --list-tests)        TEST=1; TEST_ARGS+=(--list) ;;
     esac
 done
 
 if (( DEV )); then
-    APP_NAME="Vorssaint (Developer)"
-    EXECUTABLE="VorssaintDeveloper"
-    APP_BUNDLE_ID="com.vorssaint.utils.dev"
+    APP_NAME="Noctier (Developer)"
+    EXECUTABLE="NoctierDeveloper"
+    APP_BUNDLE_ID="com.noctier.app.dev"
     BUILD_VARIANT_FLAGS=(-D VORSSAINT_DEVELOPMENT)
     APP_OPTIMIZATION_FLAGS=(-Onone)
     BUILD_CONFIGURATION="debug"
 else
-    APP_NAME="Vorssaint"
-    EXECUTABLE="Vorssaint"
-    APP_BUNDLE_ID="com.vorssaint.utils"
+    APP_NAME="Noctier"
+    EXECUTABLE="Noctier"
+    APP_BUNDLE_ID="com.noctier.app"
     BUILD_VARIANT_FLAGS=()
     APP_OPTIMIZATION_FLAGS=(-O)
     BUILD_CONFIGURATION="release"
@@ -61,12 +67,19 @@ FAN_HELPER_ID="$APP_BUNDLE_ID.fan-control"
 # Now Playing is read through /usr/bin/perl loading this library; see
 # Sources/NowPlayingAdapter. Staged under Contents/Frameworks, signed on its own.
 NOW_PLAYING_ADAPTER_ID="$APP_BUNDLE_ID.now-playing"
-NOW_PLAYING_ADAPTER="libVorssaintNowPlaying.dylib"
+NOW_PLAYING_ADAPTER="libNoctierNowPlaying.dylib"
 TARGET="arm64-apple-macosx14.0"
-ENTITLEMENTS="Resources/Vorssaint.entitlements"
-LEGACY_IDENTITY="Vorssaint Utils Signing"
+ENTITLEMENTS="Resources/Noctier.entitlements"
+LEGACY_IDENTITY="Noctier Signing"
 
+# A keychain can hold several Developer ID identities, for example a client's
+# beside your own, and the first one listed would sign the build unasked.
+# VORSSAINT_SIGNING_IDENTITY names the one to use.
 developer_id_identity() {
+    if [[ -n "${VORSSAINT_SIGNING_IDENTITY:-}" ]]; then
+        print -r -- "$VORSSAINT_SIGNING_IDENTITY"
+        return
+    fi
     security find-identity -v -p codesigning 2>/dev/null \
         | grep 'Developer ID Application' \
         | head -1 \
@@ -80,8 +93,8 @@ legacy_identity_installed() {
     local probe signed=1
     # A locked keychain still lists its identities but cannot sign with them,
     # and this one is locked after every reboot; unlock it before asking.
-    security unlock-keychain -p vorssaint-signing \
-        "$HOME/Library/Keychains/vorssaint-signing.keychain-db" 2>/dev/null || true
+    security unlock-keychain -p noctier-signing \
+        "$HOME/Library/Keychains/noctier-signing.keychain-db" 2>/dev/null || true
     probe="$(mktemp)"
     cp /bin/echo "$probe"
     /usr/bin/codesign --force --strip-disallowed-xattrs --sign "$LEGACY_IDENTITY" "$probe" \
@@ -150,7 +163,7 @@ write_swift_output_file_map() {
 }
 
 sign_finder_new_file_extension() {
-    local extension="$1/Contents/PlugIns/VorssaintFinderNewFile.appex"
+    local extension="$1/Contents/PlugIns/NoctierFinderNewFile.appex"
     local identity="$2"
     [[ -d "$extension" ]] || return 0
     local options=(--force --strip-disallowed-xattrs
@@ -201,6 +214,18 @@ finalize_installed_bundle_after_child() {
     echo "✓ Signature ready: $bundle"
 }
 
+reset_app_permissions() {
+    local bundle_id="${1:-com.noctier.app}"
+    echo "▸ Resetting macOS TCC permissions for $bundle_id…"
+    tccutil reset All "$bundle_id" || {
+        echo "  ⚠ tccutil reset All returned non-zero; resetting common services individually…" >&2
+        for service in Accessibility ScreenCapture ListenEvent AppleEvents Calendar Camera Microphone; do
+            tccutil reset "$service" "$bundle_id" 2>/dev/null || true
+        done
+    }
+    echo "✓ Permissions reset for $bundle_id"
+}
+
 if (( INSTALL && ! TEST )) && [[ "${VORSSAINT_INSTALL_CHILD:-0}" != "1" ]]; then
     VORSSAINT_INSTALL_CHILD=1 "$0" "$@"
     child_status=$?
@@ -208,6 +233,14 @@ if (( INSTALL && ! TEST )) && [[ "${VORSSAINT_INSTALL_CHILD:-0}" != "1" ]]; then
         exit "$child_status"
     fi
     finalize_installed_bundle_after_child "/Applications/$APP_NAME.app"
+    if (( RESET_PERMISSIONS )); then
+        reset_app_permissions "$APP_BUNDLE_ID"
+    fi
+    if (( RELAUNCH )); then
+        echo "▸ Launching /Applications/$APP_NAME.app…"
+        open -n "/Applications/$APP_NAME.app"
+        echo "✓ Launched: /Applications/$APP_NAME.app"
+    fi
     exit 0
 fi
 
@@ -245,13 +278,14 @@ discard_test_preferences() {
     # cfprefsd can recreate an emptied domain after the first removal. Require
     # two quiet checks, but keep a hard limit so persistent failures still fail CI.
     for attempt in {1..10}; do
-        for name in "vorss.tests." "com.vorssaint.tests."; do
+        for name in "vorss.tests." "com.vorssaint.tests." "com.noctier.tests."; do
             rm -f "$preferences"/$name*.plist(N)
         done
         rm -f "$preferences/metrics-tests.plist"
         sleep 0.2
         survivors=$(find "$preferences" -maxdepth 1 \
             \( -name "vorss.tests.*.plist" -o -name "com.vorssaint.tests.*.plist" \
+               -o -name "com.noctier.tests.*.plist" \
                -o -name "metrics-tests.plist" \) 2>/dev/null | wc -l | tr -d ' ')
         if [[ "$survivors" == "0" ]]; then
             quiet_passes=$((quiet_passes + 1))
@@ -317,6 +351,7 @@ if (( TEST )); then
         Sources/Vorssaint/Core/NotchNotificationStrings.swift
         Sources/Vorssaint/Core/NotchGestureStrings.swift
         Sources/Vorssaint/Core/NotchAgentStrings.swift
+        Sources/Vorssaint/Core/AntigravityAgentStrings.swift
         Sources/Vorssaint/Core/CodexAccountStrings.swift
         Sources/Vorssaint/Core/ClaudeAccountStrings.swift
         Sources/Vorssaint/Services/Notch/NotchAgentSupport.swift
@@ -333,6 +368,16 @@ if (( TEST )); then
         Sources/Vorssaint/Services/AgentUsage/Harness/CopilotReader.swift
         Sources/Vorssaint/Services/AgentUsage/Harness/CursorReader.swift
         Sources/Vorssaint/Services/AgentUsage/Harness/CursorTranscriptAccess.swift
+        Sources/Vorssaint/Services/AgentUsage/Harness/AntigravityStepUsage.swift
+        Sources/Vorssaint/Services/AgentUsage/Harness/AntigravityReader.swift
+        Sources/Vorssaint/Services/AgentUsage/Harness/GeminiReader.swift
+        Sources/Vorssaint/Services/AgentUsage/AgentAntigravityIndex.swift
+        Sources/Vorssaint/Services/AgentUsage/AgentAntigravityLaunch.swift
+        Sources/Vorssaint/Services/AgentUsage/AgentAntigravityServer.swift
+        Sources/Vorssaint/Services/AgentUsage/AgyPermissionRules.swift
+        Sources/Vorssaint/Services/AgentUsage/AntigravityLiveDiff.swift
+        Sources/Vorssaint/Services/AgentUsage/AntigravityHookServer.swift
+        Sources/Vorssaint/UI/Notch/AgentDrawnMarks.swift
         Sources/Vorssaint/Services/AgentUsage/AgentUsageSummary.swift
         Sources/Vorssaint/Services/AgentUsage/AgentUsageStore.swift
         Sources/Vorssaint/Services/AgentUsage/AgentUsageArchive.swift
@@ -355,6 +400,7 @@ if (( TEST )); then
         Sources/Vorssaint/Services/Notch/NotchMenuBarSpace.swift
         Sources/Vorssaint/Services/Notch/NotchAudioLevelSupport.swift
         Sources/Vorssaint/Services/Notch/NotchVolumeKeyGate.swift
+        Sources/Vorssaint/Services/Notch/NotchVolumeBannerSupport.swift
         Sources/Vorssaint/Services/Notch/NotchMusicSupport.swift
         Sources/Vorssaint/UI/Notch/NotchDecorativeClock.swift
         Sources/Vorssaint/Services/Notch/NotchBrowserArtworkSupport.swift
@@ -371,6 +417,7 @@ if (( TEST )); then
         Sources/Vorssaint/Core/FeatureCatalog.swift
         Sources/Vorssaint/Core/FeaturePresets.swift
         Sources/Vorssaint/Core/FeatureHubStrings.swift
+        Sources/Vorssaint/Core/PermissionSystemNaming.swift
         Sources/Vorssaint/Core/MixerScreenSharingStrings.swift
         Sources/Vorssaint/Core/ShortcutSettingsStrings.swift
         Sources/Vorssaint/Core/SwitcherShortcutStrings.swift
@@ -399,6 +446,7 @@ if (( TEST )); then
         Sources/Vorssaint/Core/FeedbackStrings.swift
         Sources/Vorssaint/Core/RadialMenuStrings.swift
         Sources/Vorssaint/Core/MenuBarAppearanceStrings.swift
+        Sources/Vorssaint/Core/MenuBarCustomStatsStrings.swift
         Sources/Vorssaint/Core/AppAppearance.swift
         Sources/Vorssaint/Core/AppearanceStrings.swift
         Sources/Vorssaint/Core/GeneralSettingsStrings.swift
@@ -414,6 +462,7 @@ if (( TEST )); then
         Sources/Vorssaint/Core/ConnectedDevicesStrings.swift
         Sources/Vorssaint/Services/FanControl/FanControlSupport.swift
         Sources/Vorssaint/Services/FanControl/FanControlResumeSupport.swift
+        Sources/Vorssaint/Core/SavedList.swift
         Sources/Vorssaint/Services/Snippets/TextSnippetSupport.swift
         Sources/Vorssaint/Services/RadialMenu/RadialMenuSupport.swift
         Sources/Vorssaint/Services/QuickTools/ScratchpadSupport.swift
@@ -498,6 +547,8 @@ if (( TEST )); then
         Sources/Vorssaint/Core/AutoQuitDockAppsStrings.swift
         Sources/Vorssaint/Services/Shelf/ShelfSupport.swift
         Sources/Vorssaint/Services/Shelf/ShelfFilePromiseTransfer.swift
+        Sources/Vorssaint/Services/Shelf/ShelfShareSends.swift
+        Sources/Vorssaint/UI/Shelf/ShelfSharePresenter.swift
         Sources/Vorssaint/Core/ShelfPromiseDeliveryStrings.swift
         Sources/Vorssaint/Services/Finder/FinderRenameSupport.swift
         Sources/Vorssaint/Services/Update/UpdateInstallerSupport.swift
@@ -511,12 +562,16 @@ if (( TEST )); then
         Sources/Vorssaint/UI/Settings/SettingsWindow.swift
         Sources/Vorssaint/Core/SettingsNavigationStrings.swift
         Sources/Vorssaint/App/MenuBarSpacingSupport.swift
+        Sources/Vorssaint/App/MenuBarCustomStatsSupport.swift
         Sources/Vorssaint/App/MenuBarAllowanceSupport.swift
         Sources/Vorssaint/App/ReopenRequestSupport.swift
         Sources/Vorssaint/App/StatusItemAnchorSupport.swift
+        Sources/Vorssaint/App/StatusItemImageSupport.swift
         Sources/Vorssaint/Services/DockClick/DockClickSupport.swift
+        Sources/Vorssaint/Services/Finder/CutPastePanelSupport.swift
         Sources/Vorssaint/Services/Finder/CutPasteProgressSupport.swift
         Sources/Vorssaint/Services/Finder/CutPastePrivilegeSupport.swift
+        Sources/Vorssaint/Services/Finder/CutPasteQueueSupport.swift
         Sources/Vorssaint/Services/Finder/FinderCutPasteKeySupport.swift
         Sources/Vorssaint/Services/Finder/FinderPasteImageSupport.swift
         Sources/Vorssaint/Services/MiddleClick/MiddleClickSupport.swift
@@ -541,6 +596,7 @@ if (( TEST )); then
         Sources/Vorssaint/Core/DiskExclusionStrings.swift
         Sources/Vorssaint/Core/SwitcherAppRulesStrings.swift
         Sources/Vorssaint/Services/QuickTools/QuickToolsSupport.swift
+        Sources/Vorssaint/Services/QuickTools/TextRecognitionRecovery.swift
         Sources/Vorssaint/Services/CommandBar/CommandBarSupport.swift
         Sources/Vorssaint/Services/CommandBar/CommandBarPreferences.swift
         Sources/Vorssaint/Services/CommandBar/CommandBarUnitCatalog.swift
@@ -591,6 +647,7 @@ if (( TEST )); then
         Sources/Vorssaint/Services/Switcher/SwitcherSupport.swift
         Sources/Vorssaint/Services/Switcher/SwitcherExclusiveFullscreenWatch.swift
         Sources/Vorssaint/Services/Switcher/SpaceHopSupport.swift
+        Sources/Vorssaint/Services/Switcher/HiddenWindowMemory.swift
         Sources/Vorssaint/Services/Switcher/WindowUseOrder.swift
         Sources/Vorssaint/Services/Switcher/SwitcherFocusBurst.swift
         Sources/Vorssaint/Services/Switcher/WindowEnumeratorAccessibilityPrefetch.swift
@@ -628,6 +685,7 @@ if (( TEST )); then
         Sources/Vorssaint/Core/NotchLowBatteryStrings.swift
         Sources/Vorssaint/Services/CleaningMode/CleaningUnlockCounter.swift
         Sources/Vorssaint/Services/CleaningMode/CleaningMouseReleaseGate.swift
+        Sources/Vorssaint/Services/CleaningMode/CleaningOverlayScreens.swift
         Sources/Vorssaint/Services/Display/ExtraBrightnessSupport.swift
         Sources/Vorssaint/Services/Display/BrightnessSupport.swift
         Sources/Vorssaint/Services/Display/MonitorVolumeKeySettings.swift
@@ -638,6 +696,17 @@ if (( TEST )); then
         Sources/Vorssaint/Services/Uninstall/UninstallerSupport.swift
         Sources/Vorssaint/Services/ManagedDownloads/WhatsAppDownloadSupport.swift
         Sources/Vorssaint/Core/SecureInputSupport.swift
+        Sources/Vorssaint/Core/MenuBarTrayStrings.swift
+        Sources/Vorssaint/Core/MenuBarTrayAutomationStrings.swift
+        Sources/Vorssaint/Core/MenuBarTrayAppearanceStrings.swift
+        Sources/Vorssaint/Services/MenuBarTray/MenuBarTrayModels.swift
+        Sources/Vorssaint/Services/MenuBarTray/MenuBarTraySupport.swift
+        Sources/Vorssaint/Services/MenuBarTray/MenuBarTrayAutomationSupport.swift
+        Sources/Vorssaint/Services/MenuBarTray/MenuBarAppearanceSupport.swift
+        Sources/Vorssaint/Services/MenuBarTray/MenuBarTrayDividerBackend.swift
+        Sources/Vorssaint/Services/MenuBarTray/MenuBarTrayOrganizerBackend.swift
+        Sources/Vorssaint/Services/MenuBarTray/MenuBarTrayCapture.swift
+        Sources/Vorssaint/Services/MenuBarTray/SystemMenuBarSpacingService.swift
         Tests/*.swift
         build/generated-tests/*.swift
     )
@@ -694,7 +763,7 @@ swiftc -O -parse-as-library -application-extension -emit-executable \
     Sources/Vorssaint/Core/FinderNewFileSupport.swift \
     Sources/Vorssaint/Core/FinderNewFileStrings.swift \
     -framework AppKit -framework FinderSync -Xlinker -e -Xlinker _NSExtensionMain \
-    -o build/VorssaintFinderNewFile
+    -o build/NoctierFinderNewFile
 
 echo "▸ Compiling protected fan helper…"
 swiftc -O -target "$TARGET" -sdk "$SDK" "${SDK_COMPAT_FLAGS[@]}" "${BUILD_VARIANT_FLAGS[@]}" \
@@ -709,7 +778,7 @@ swiftc -O -target "$TARGET" -sdk "$SDK" "${SDK_COMPAT_FLAGS[@]}" "${BUILD_VARIAN
 
 echo "▸ Compiling Now Playing adapter…"
 swiftc -O -target "$TARGET" -sdk "$SDK" "${SDK_COMPAT_FLAGS[@]}" -emit-library \
-    -module-name VorssaintNowPlaying \
+    -module-name NoctierNowPlaying \
     Sources/NowPlayingAdapter/NowPlayingAdapter.swift \
     Sources/NowPlayingAdapter/NowPlayingQueue.swift \
     Sources/NowPlayingAdapter/NowPlayingSelection.swift \
@@ -762,12 +831,12 @@ mkdir -p "$STAGE/Contents/Frameworks"
 cp "build/$NOW_PLAYING_ADAPTER" "$STAGE/Contents/Frameworks/$NOW_PLAYING_ADAPTER"
 cp Resources/now-playing.pl "$STAGE/Contents/Resources/now-playing.pl"
 cp Resources/agent-prices.json "$STAGE/Contents/Resources/agent-prices.json"
-cp Resources/com.vorssaint.utils.fan-control.plist \
+cp Resources/com.noctier.app.fan-control.plist \
     "$STAGE/Contents/Library/LaunchDaemons/$FAN_HELPER_ID.plist"
 cp Resources/Info.plist "$STAGE/Contents/Info.plist"
-FINDER_EXTENSION="$STAGE/Contents/PlugIns/VorssaintFinderNewFile.appex"
+FINDER_EXTENSION="$STAGE/Contents/PlugIns/NoctierFinderNewFile.appex"
 mkdir -p "$FINDER_EXTENSION/Contents/MacOS" "$FINDER_EXTENSION/Contents/Resources"
-cp build/VorssaintFinderNewFile "$FINDER_EXTENSION/Contents/MacOS/"
+cp build/NoctierFinderNewFile "$FINDER_EXTENSION/Contents/MacOS/"
 cp Resources/FinderNewFileExtension/Info.plist "$FINDER_EXTENSION/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $APP_BUNDLE_ID.finder-new-file" "$FINDER_EXTENSION/Contents/Info.plist"
 for lproj in Resources/FinderNewFileExtension/*.lproj(N); do
@@ -783,21 +852,21 @@ if (( DEV )); then
     # official app, with its own permissions, preferences and login item.
     /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $APP_BUNDLE_ID" "$STAGE/Contents/Info.plist"
     /usr/libexec/PlistBuddy -c "Set :CFBundleURLTypes:0:CFBundleURLName $APP_BUNDLE_ID.finder-new-file" "$STAGE/Contents/Info.plist"
-    /usr/libexec/PlistBuddy -c "Set :CFBundleURLTypes:0:CFBundleURLSchemes:0 vorssaint-dev-new-file" "$STAGE/Contents/Info.plist"
+    /usr/libexec/PlistBuddy -c "Set :CFBundleURLTypes:0:CFBundleURLSchemes:0 noctier-dev-new-file" "$STAGE/Contents/Info.plist"
     /usr/libexec/PlistBuddy -c "Set :CFBundleName $APP_NAME" "$STAGE/Contents/Info.plist"
     /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName $APP_NAME" "$STAGE/Contents/Info.plist"
     /usr/libexec/PlistBuddy -c "Set :CFBundleExecutable $EXECUTABLE" "$STAGE/Contents/Info.plist"
     FAN_PLIST="$STAGE/Contents/Library/LaunchDaemons/$FAN_HELPER_ID.plist"
     /usr/libexec/PlistBuddy -c "Set :Label $FAN_HELPER_ID" "$FAN_PLIST"
     /usr/libexec/PlistBuddy -c "Set :BundleProgram Contents/Library/LaunchServices/$FAN_HELPER_ID" "$FAN_PLIST"
-    /usr/libexec/PlistBuddy -c "Delete :MachServices:com.vorssaint.utils.fan-control" "$FAN_PLIST"
+    /usr/libexec/PlistBuddy -c "Delete :MachServices:com.noctier.app.fan-control" "$FAN_PLIST"
     /usr/libexec/PlistBuddy -c "Add :MachServices:$FAN_HELPER_ID bool true" "$FAN_PLIST"
     # Stamp the source commit + build time so the running dev app shows (in About)
     # exactly which code it was compiled from. Lets you verify it matches HEAD before
     # testing, instead of unknowingly running a stale build. Dev-only; never shipped.
     SHA="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
     [[ -n "$(git status --porcelain 2>/dev/null)" ]] && SHA="$SHA-dirty"
-    /usr/libexec/PlistBuddy -c "Add :VorssaintBuildCommit string '$SHA · $(date '+%Y-%m-%d %H:%M')'" "$STAGE/Contents/Info.plist"
+    /usr/libexec/PlistBuddy -c "Add :NoctierBuildCommit string '$SHA · $(date '+%Y-%m-%d %H:%M')'" "$STAGE/Contents/Info.plist"
     echo "  stamped dev build: $SHA"
 fi
 FAN_HELPER_VERSION="$(
@@ -808,7 +877,7 @@ FAN_HELPER_VERSION="$(
         | /usr/bin/awk '{print $1}' | /usr/bin/shasum -a 256 \
         | /usr/bin/awk '{print $1}'
 )"
-/usr/libexec/PlistBuddy -c "Add :VorssaintFanControlHelperVersion string '$FAN_HELPER_VERSION'" \
+/usr/libexec/PlistBuddy -c "Add :NoctierFanControlHelperVersion string '$FAN_HELPER_VERSION'" \
     "$STAGE/Contents/Info.plist"
 printf 'APPL????' > "$STAGE/Contents/PkgInfo"
 cp build/AppIcon.icns "$STAGE/Contents/Resources/AppIcon.icns"
@@ -1010,7 +1079,7 @@ if (( INSTALL )); then
     # Only an official install replaces the pre-rename official apps. The
     # Developer variant must coexist with them just as it does with Vorssaint.
     if (( ! DEV )); then
-        for legacy in "Vorss:Vorss" "Vorssaint Utils:VorssaintUtils"; do
+        for legacy in "Vorss:Vorss" "Vorssaint Utils:VorssaintUtils" "Vorssaint:Vorssaint"; do
             name="${legacy%%:*}"; proc="${legacy##*:}"
             if [[ -d "/Applications/$name.app" ]]; then
                 stop_process "$proc"
@@ -1024,4 +1093,18 @@ if (( INSTALL )); then
     ditto --noextattr --noqtn "$STAGE" "$INSTALL_DEST"
     sign_installed_bundle "$INSTALL_DEST"
     echo "✓ Installed: $INSTALL_DEST"
+fi
+
+if (( ${RESET_PERMISSIONS:-0} )) && [[ "${VORSSAINT_INSTALL_CHILD:-0}" != "1" ]]; then
+    reset_app_permissions "${APP_BUNDLE_ID:-com.noctier.app}"
+fi
+
+if (( ${RELAUNCH:-0} )) && [[ "${VORSSAINT_INSTALL_CHILD:-0}" != "1" ]]; then
+    LAUNCH_TARGET="${INSTALL_DEST:-${BUILD_STAGE:-/Applications/$APP_NAME.app}}"
+    if (( ! ${INSTALL:-0} )); then
+        stop_process "$EXECUTABLE"
+    fi
+    echo "▸ Launching $LAUNCH_TARGET…"
+    open -n "$LAUNCH_TARGET"
+    echo "✓ Launched: $LAUNCH_TARGET"
 fi

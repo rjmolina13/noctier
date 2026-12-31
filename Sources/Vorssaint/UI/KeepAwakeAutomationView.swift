@@ -10,6 +10,7 @@ struct KeepAwakeAutomationEditor: View {
     @AppStorage(DefaultsKey.keepAwakeConnectedToPower) private var connectedToPower = false
     @AppStorage(DefaultsKey.keepAwakePowerDisconnectDelay) private var powerDisconnectDelay = 0
     @AppStorage(DefaultsKey.keepAwakeRunningApps) private var runningApps = false
+    @AppStorage(DefaultsKey.keepAwakeWaitForAgents) private var waitForAgents = false
     @AppStorage(DefaultsKey.keepAwakeAutomationRequireAll) private var requireAll = false
 
     var compact = false
@@ -40,6 +41,16 @@ struct KeepAwakeAutomationEditor: View {
                 ) {
                     runningApps.toggle()
                     awake.automationPreferencesDidChange()
+                }
+                if AppFeature.notchAgents.isAvailable {
+                    conditionTile(
+                        title: FeatureStrings.antigravityAgent(l10n.language).keepAwakeWaitForAgents,
+                        icon: "sparkles",
+                        selected: waitForAgents
+                    ) {
+                        waitForAgents.toggle()
+                        awake.automationPreferencesDidChange()
+                    }
                 }
             }
             // One condition cannot be combined with anything, so the mode
@@ -90,7 +101,8 @@ struct KeepAwakeAutomationEditor: View {
     }
 
     private var selectedConditionCount: Int {
-        [externalDisplay, connectedToPower, runningApps].filter { $0 }.count
+        [externalDisplay, connectedToPower, runningApps,
+         AppFeature.notchAgents.isAvailable && waitForAgents].filter { $0 }.count
     }
 
     private var strings: KeepAwakeAutomationStrings {

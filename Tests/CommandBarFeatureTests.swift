@@ -213,6 +213,7 @@ enum CommandBarFeatureTests {
         CommandBarAppSortContract.run(suite)
         CommandBarKillProcessOrderContract.run(suite)
         CommandBarDropletContract.run(suite)
+        CommandBarRememberedQueryContract.run(suite)
         let isCodeLine: (String) -> Bool = {
             !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//")
         }
@@ -687,9 +688,21 @@ enum CommandBarFeatureTests {
                         "CommandBarPreferences.isActionRow($0.id, disabled: disabledCache)"),
                    "\(function) answers the actions list with the sources the person switched off, the same ones the empty bar and search drop")
         }
-        suite.expect(CommandBarSource.actions.isAlwaysOn
-                && CommandBarSource.allCases.filter(\.isAlwaysOn).count == 1,
-               "only the app's own actions cannot be switched off")
+        suite.expect(CommandBarPreferences.disabledSources(from: "actions") == [.actions],
+               "the app's own actions can be switched off like any other source")
+        suite.expect(!CommandBarPreferences.isOffered(.actions, stableKey: "action.screenshot",
+                                                      disabled: [.actions], pinned: [], named: [:])
+                && CommandBarPreferences.isOffered(.actions, stableKey: "action.screenshot",
+                                                   disabled: [.actions], pinned: ["action.screenshot"], named: [:])
+                && CommandBarPreferences.isOffered(.actions, stableKey: "action.screenshot",
+                                                   disabled: [.actions], pinned: [],
+                                                   named: ["action.screenshot": "shot"])
+                && CommandBarPreferences.isOffered(.actions, stableKey: "action.screenshot",
+                                                   disabled: [], pinned: [], named: [:]),
+               "with actions switched off, only the actions the person pinned or named stay")
+        suite.expect(!CommandBarPreferences.isOffered(.emoji, stableKey: "emoji.x", disabled: [.emoji],
+                                                      pinned: ["emoji.x"], named: ["emoji.x": "x"]),
+               "pinning or naming keeps only actions, not rows of other switched off sources")
         suite.expect(CommandBarClipboardAccess.canUseHistory(captureEnabled: true,
                                                        hasSavedItems: false),
                "clipboard capture makes the command bar history available")
@@ -1288,10 +1301,10 @@ enum CommandBarFeatureTests {
                "every row knows which source it came from")
         suite.expect(CommandBarPreferences.isEnabled(.folders, disabledRaw: "folders,emoji") == false
                 && CommandBarPreferences.isEnabled(.apps, disabledRaw: "folders,emoji") == true
-                && CommandBarPreferences.isEnabled(.actions, disabledRaw: "actions") == true,
-               "a switched off source stays off, and actions never can be")
+                && CommandBarPreferences.isEnabled(.actions, disabledRaw: "actions") == false,
+               "a switched off source stays off, actions included")
         suite.expect(CommandBarPreferences.storageValue(for: [.emoji, .folders, .actions])
-                == "emoji,folders",
+                == "actions,emoji,folders",
                "the disabled list writes the same way every time")
         suite.expect(CommandBarPreferences.disabledSources(from: "folders, nonsense ,emoji")
                 == Set([.folders, .emoji]),
@@ -2468,6 +2481,18 @@ enum CommandBarFeatureTests {
                "a key macOS has switched off saves at once and drops a stale take-over")
         suite.expect(rowTakeOverKey == "\(DefaultsKey.commandBarRowShortcuts).app.bundle.a",
                "an app row's take-over is kept under the name its hotkey is claimed with")
+        let goneShortcuts = [
+            "app.bundle.a": lookUp, "app.bundle.x.y": lookUp,
+            "app./Volumes/Gone/Old Tool.app": lookUp,
+            CommandBarPreferences.emojiBrowserRowID: lookUp,
+        ]
+        suite.expect(CommandBarRowShortcuts.unlistedAppKeys(in: goneShortcuts, listed: ["app.bundle.a"])
+                == ["app./Volumes/Gone/Old Tool.app", "app.bundle.x.y"],
+               "stored app shortcuts whose app is no longer listed are found, other rows are left out")
+        suite.expect(CommandBarRowShortcuts.unlistedAppTitle("app.bundle.x.y") == "x.y"
+                && CommandBarRowShortcuts.unlistedAppTitle("app./Volumes/Gone/Old Tool.app") == "Old Tool"
+                && CommandBarRowShortcuts.unlistedAppTitle(CommandBarPreferences.emojiBrowserRowID) == nil,
+               "an unlisted app shortcut is named by its bundle ID or file name")
         let emojiBinding = CommandBarRowShortcuts.setting(
             commandPeriod, for: CommandBarPreferences.emojiBrowserRowID, in: [:])
         suite.expect(CommandBarRowShortcuts.key(for: commandPeriod, in: emojiBinding)
@@ -2661,7 +2686,7 @@ enum CommandBarFeatureTests {
         suite.expect(CommandBarLinks.trailingArgument(query: "gh vorssaint utils", name: "gh")
                 == "vorssaint utils",
                "what comes after the name is what the saved search opens with")
-        suite.expect(CommandBarLinks.trailingArgument(query: "GH Vorssaint", name: "gh") == "Vorssaint",
+        suite.expect(CommandBarLinks.trailingArgument(query: "GH Noctier", name: "gh") == "Noctier",
                "the name is matched without case; the argument keeps its own")
         suite.expect(CommandBarLinks.trailingArgument(query: "ghost writer", name: "gh") == nil
                 && CommandBarLinks.trailingArgument(query: "gh", name: "gh") == nil,
@@ -2854,6 +2879,16 @@ enum CommandBarFeatureTests {
                                                    runsWithoutArgument: true)]))
         suite.expect(roundTripped.first?.runsWithoutArgument == true,
                "the flag survives being saved and loaded again")
+
+        let futureLink = #"[{"name":"gh","kind":"link","destination":"https://x"},"#
+            + #"{"name":"new","kind":"future","destination":"y"}]"#
+        let readableLinks = CommandBarLinks.decode(Data(futureLink.utf8))
+        suite.expect(readableLinks.map(\.name) == ["gh"],
+               "a saved place of an unknown kind leaves the others in place")
+        let savedLinks = CommandBarLinks.encode(readableLinks, replacing: Data(futureLink.utf8))
+        suite.expect(savedLinks.map { String(decoding: $0, as: UTF8.self).contains("future") } == true
+                && CommandBarLinks.decode(savedLinks) == readableLinks,
+               "saving the list carries the unreadable place over")
 
         // MARK: Open what was typed as a URL
         for address in ["example.com", "example.com/x", "https://example.com",
@@ -3101,7 +3136,7 @@ enum CommandBarFeatureTests {
                 && editedCompletion == nil,
                "Tab remembers the fuzzy search unless the completed field is edited")
 
-        let learningDefaultsName = "com.vorssaint.tests.command-bar-learning"
+        let learningDefaultsName = "com.noctier.tests.command-bar-learning"
         let learningDefaults = UserDefaults(suiteName: learningDefaultsName)!
         learningDefaults.removePersistentDomain(forName: learningDefaultsName)
         let firstInstallationKey = CommandBarLearning.installationKey(in: learningDefaults)
@@ -3927,5 +3962,80 @@ enum CommandBarDropletContract {
         let fade = reveal.range(of: "self.fadeOut(current)")
         suite.expect(shown != nil && fade != nil && shown!.lowerBound < fade!.lowerBound,
                      "a landed drop hands over to the bar as is, then fades off it")
+    }
+}
+
+/// What was typed comes back on the next opening, selected so the first
+/// keystroke replaces it (#5147). It stays in memory only. Each body is cut at
+/// the next declaration, so a moved or renamed site fails here.
+enum CommandBarRememberedQueryContract {
+    static func run(_ suite: TestSuite) {
+        let service = ((try? String(contentsOfFile: "Sources/Vorssaint/Services/CommandBar/CommandBarService.swift",
+                                     encoding: .utf8)) ?? "")
+            .components(separatedBy: "\n")
+            .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }
+            .joined(separator: "\n")
+        func body(_ signature: String) -> String {
+            let parts = service.components(separatedBy: signature)
+            guard parts.count > 1 else { return "" }
+            return parts[1].components(separatedBy: "\n    func ").first?
+                .components(separatedBy: "\n    private func ").first ?? ""
+        }
+
+        let hide = body("func hide() {")
+        let typed = hide.range(of: "let typed = mode == .search ? query : \"\"")
+        let reset = hide.range(of: "mode = .search")
+        suite.expect(typed != nil && reset != nil && typed!.lowerBound < reset!.lowerBound
+                     && hide.contains("lastQuery = typed"),
+                     "closing remembers the search, read before the mode is reset, and never an argument")
+        let shown = hide.range(of: "let wasShown = isVisible")
+        let cleared = hide.range(of: "presentation = .window")
+        suite.expect(shown != nil && cleared != nil && shown!.lowerBound < cleared!.lowerBound
+                     && hide.contains("if wasShown, activeCategory != .emoji { lastQuery = typed }"),
+                     "a second hide, as a link opened after its row closed the bar, or closing the emoji grid keeps what was remembered")
+
+        let emoji = body("func toggleEmoji() {")
+        let opened = emoji.range(of: "show()")
+        let emptied = emoji.range(of: "query = \"\"")
+        let category = emoji.range(of: "activeCategory = .emoji")
+        suite.expect(opened != nil && emptied != nil && category != nil
+                     && opened!.lowerBound < emptied!.lowerBound && emptied!.lowerBound < category!.lowerBound,
+                     "the emoji grid opens on every emoji, not filtered by a remembered search")
+
+        suite.expect(service.contains("restoredQuery = rememberedQueryToSelect")
+                     && body("private func refreshResults() {")
+                        .components(separatedBy: "guard !isTearingDown").first?
+                        .contains("if restoredQuery != query { restoredQuery = nil }") == true
+                     && service.contains("} else if restoredQuery == nil {\n                scriptRunner.schedule(link: scriptMatch.link"),
+                     "a remembered search naming a saved script waits for Return instead of running it again")
+
+        let show = body("private func show(promptingFor stableKey: String?) {")
+        let remembered = show.range(of: "let remembered = reopening || stableKey != nil ? \"\" : lastQuery")
+        let restored = show.range(of: "query = remembered")
+        let presented = show.range(of: "present(panel, reopening: reopening)")
+        suite.expect(remembered != nil && restored != nil && presented != nil
+                     && restored!.lowerBound < presented!.lowerBound
+                     && show.contains("rememberedQueryToSelect = remembered.isEmpty ? nil : remembered")
+                     && !show.contains("query = \"\""),
+                     "opening puts the remembered search back before the field takes the keyboard")
+
+        let nextTurn = show.components(separatedBy: "DispatchQueue.main.async { [weak self] in").dropFirst().first ?? ""
+        let selected = nextTurn.range(of: "self.selectRememberedQuery(in: editor)")
+        let hydrated = nextTurn.range(of: "self.presentationLifecycle.completeHomeHydration(")
+        suite.expect(selected != nil && hydrated != nil && selected!.lowerBound < hydrated!.lowerBound,
+                     "the remembered search is selected on the next turn, once SwiftUI has put it in the field")
+
+        let focus = body("private func focusField(in window: NSWindow) -> Bool {")
+        suite.expect(focus.components(separatedBy: "selectRememberedQuery(in: editor)").count == 3,
+                     "both ways the field takes the keyboard select the remembered search")
+
+        let select = body("private func selectRememberedQuery(in editor: NSTextView) {")
+        suite.expect(select.contains("guard let text = rememberedQueryToSelect, query == text, editor.string == text")
+                     && select.contains("rememberedQueryToSelect = nil")
+                     && select.contains("editor.setSelectedRange(NSRange(location: 0, length: (text as NSString).length))"),
+                     "the remembered search is selected once, and only while the field still shows it")
+        suite.expect(!service.contains("UserDefaults.standard.set(lastQuery")
+                     && service.components(separatedBy: "lastQuery").count == 4,
+                     "the remembered search stays in memory and is read only by the opening")
     }
 }

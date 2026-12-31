@@ -9,7 +9,7 @@ import Foundation
 final class MouseNavigationPanelMonitor {
     typealias Panel = MouseNavigationSupport.FilePanel
 
-    private let queue = DispatchQueue(label: "com.vorssaint.mouse-navigation.focus", qos: .userInitiated)
+    private let queue = DispatchQueue(label: "com.noctier.mouse-navigation.focus", qos: .userInitiated)
     private var observer: AXObserver?
     private var watchedPID: pid_t?
     private var refresh: DispatchWorkItem?

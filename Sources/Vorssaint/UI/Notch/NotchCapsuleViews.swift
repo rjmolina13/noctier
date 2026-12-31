@@ -217,7 +217,7 @@ struct NotchCapsuleRestingView: View {
                     let tint = NotchRestingBattery.tint(for: service.power, tint: lowBatteryTint,
                                                         threshold: lowBatteryThreshold, early: earlyBatteryWarning,
                                                         earlyThreshold: earlyBatteryThreshold)
-                    Image(systemName: symbol).font(.system(size: CapsuleLayout.symbolSize))
+                    NotchRestingBatteryGlyph(power: service.power, size: CapsuleLayout.symbolSize)
                         .capsuleCentred(symbol, weight: .regular)
                         .foregroundStyle(tint)
                     if let percent = service.power.chargePercent {
@@ -317,7 +317,7 @@ struct NotchCapsuleMusicStrip: View {
             .modifier(NotchMusicSwipeFeedback(enabled: snapshot == nil))
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel([title, playback?.track.artist].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityLabel([title, playback?.track.displayArtist].compactMap { $0 }.joined(separator: ", "))
         .accessibilityAction(named: Text(FeatureStrings.radialMenu(l10n.language).mediaPlayPause)) {
             if !service.toggleMusicStripSong() { service.openActivity(.music) }
         }
@@ -462,14 +462,15 @@ struct NotchCapsuleAgentStrip: View {
             HStack(spacing: CapsuleLayout.spacing) {
                 NotchCapsuleAgentMarks(providers: working)
                 NotchAgentReadoutTimeline(readout: NotchAgentReadout(rawValue: readout) ?? .elapsed) { date in
-                    let text = reading(at: date, live: live)
-                    Text(text)
+                    let reading = reading(at: date, live: live)
+                    Text(reading.text)
                         .font(Font(CapsuleLayout.readingFont as CTFont))
-                        .foregroundStyle(working.first?.tint ?? .white)
+                        .foregroundStyle(reading.provider?.tint ?? .white)
+                        .opacity(NotchAgentSupport.limitOpacity(stale: staleSince(at: date, live: live) != nil))
                         .lineLimit(1).fixedSize()
                         // A reading that gains a digit, like an hour passing,
                         // widens the capsule; the service measures the same.
-                        .onChange(of: NotchAgentSupport.readingShape(text)) { _, _ in
+                        .onChange(of: NotchAgentSupport.readingShape(reading.text)) { _, _ in
                             DispatchQueue.main.async { service.refreshPresentation() }
                         }
                 }
@@ -477,16 +478,26 @@ struct NotchCapsuleAgentStrip: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(working.map(\.displayName).joined(separator: ", "))
-        .accessibilityValue(reading(at: Date(), live: live))
+        .accessibilityValue(FeatureStrings.notchAgents(l10n.language).reading(
+            reading(at: Date(), live: live).text, staleSince: staleSince(at: Date(), live: live),
+            locale: l10n.language.formattingLocale()))
         .accessibilityHint(FeatureStrings.notch(l10n.language).open)
     }
 
-    private func reading(at now: Date, live: [AgentLiveSession]) -> String {
+    private func staleSince(at now: Date, live: [AgentLiveSession]) -> Date? {
         var snapshot = usage.snapshot
         snapshot.live = live
-        return NotchAgentSupport.stripReading(snapshot, readout: NotchAgentReadout(rawValue: readout) ?? .elapsed,
-                                              display: NotchAgentLimitDisplay(rawValue: display) ?? .remaining,
-                                              focus: NotchAgentLimitFocus(rawValue: focus) ?? .mostUsed, now: now)
+        return NotchAgentSupport.staleStripLimit(snapshot, readout: NotchAgentReadout(rawValue: readout) ?? .elapsed,
+                                                 focus: NotchAgentLimitFocus(rawValue: focus) ?? .mostUsed,
+                                                 claudeAccount: !usage.claudeProfile.isDefault, now: now)
+    }
+
+    private func reading(at now: Date, live: [AgentLiveSession]) -> (text: String, provider: AgentProvider?) {
+        var snapshot = usage.snapshot
+        snapshot.live = live
+        return NotchAgentSupport.stripReadingDetails(snapshot, readout: NotchAgentReadout(rawValue: readout) ?? .elapsed,
+                                                     display: NotchAgentLimitDisplay(rawValue: display) ?? .remaining,
+                                                     focus: NotchAgentLimitFocus(rawValue: focus) ?? .mostUsed, now: now)
     }
 }
 

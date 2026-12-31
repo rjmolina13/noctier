@@ -12,7 +12,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     var configuredFeatureKeys: Set<String> = []
     private var statusController: StatusItemController!
     private let popover = NSPopover()
+    private lazy var popoverFilePicker = MenuPanelFilePicker { [weak self] in
+        guard let self, self.popoverIsOpen else { return nil }
+        return self.popover.contentViewController?.view.window
+    }
     private var popoverDismissMonitor: Any?
+    private weak var reopenedPage: PanelPageMarker.View?
     private var popoverLocalDismissMonitor: Any?
     private var popoverKeyboardMonitor: Any?
     private var popoverIsClosing = false
@@ -64,6 +69,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     private var quittingForBundleChange = false
     private var cancellables = Set<AnyCancellable>()
     private var settingsWindow: NSWindow?
+    private lazy var settingsMediaFilePicker = MenuPanelFilePicker { [weak self] in
+        guard let window = self?.settingsWindow, window.isVisible else { return nil }
+        return window
+    }
     private var settingsKeepsAppRegular = false
     private var feedbackWindow: NSWindow?
     private var onboardingWindow: NSWindow?
@@ -137,6 +146,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         PanelLayout.resetCollapsedSectionsOnce(for: "2.15.1")
 
         statusController = StatusItemController()
+        MenuBarTrayWindowScanner.ownItemCandidateProvider = { [weak self] in
+            self?.statusController?.liveMonitorTrayCandidates() ?? []
+        }
         statusController.onLeftClick = { [weak self] in
             self?.captureStatusClick()
             self?.toggleMainPopover()
@@ -194,6 +206,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         // One binding per feature: only available features are touched, so a
         // feature switched off in the hub never even instantiates here.
         FeatureRuntime.shared.syncAtLaunch()
+        if AppFeature.menuBarTray.isAvailable {
+            MenuBarTrayService.shared.onOpenSettingsRequested = { [weak self] in
+                SettingsRouter.shared.page = .menuBarTray
+                self?.openSettingsWindow()
+            }
+        }
         if !AppFeature.finderNewFile.isAvailable { FinderNewFileService.suspend() }
         if AppFeature.monitorPower.isAvailable, PowerSampler.hasInternalBattery {
             MaxCapacityProbe.shared.refreshIfStale()
@@ -213,7 +231,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
                     .dockPreview, .finderCutPaste, .finderRename, .autoQuit, .dockClick,
                     .middleClick, .windowMaximizer, .keyboardDebounce, .windowLayout,
                     .textSnippets, .brightness, .radialMenu, .mouseButtonShortcuts,
-                    .mouseClickDebounce, .superKey, .quitWindowProtection, .mixer, .musicBlock, .notch,
+                    .mouseClickDebounce, .superKey, .quitWindowProtection, .mixer, .musicBlock, .notch, .menuBarTray,
                 ]
                 // Cleaning Mode owns these taps until it releases the lock.
                 if AppFeature.cleaningMode.isAvailable && CleaningModeManager.shared.isActive {
@@ -387,6 +405,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         isTerminating = true
         InputSourceBorrow.restore()
         if AppFeature.notch.isAvailable { NotchService.shared.stop(restoreCapture: false) }
+        if AppFeature.menuBarTray.isAvailable { MenuBarTrayService.shared.stop() }
         // Quitting properly means the start worked, whenever it happened.
         endStartupWatch()
         if AppFeature.brightness.isAvailable {
@@ -452,7 +471,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
             window.makeKeyAndOrderFront(nil)
             return false
         }
-        guard !flag else { return true }
+        // The island and other overlay panels count as visible windows, so
+        // `flag` is true whenever the island shows and a reopen did nothing.
+        // Only a shown Settings window or panel is a reason to stay put.
+        if settingsWindow?.isVisible == true || popover.isShown {
+            settingsWindow?.makeKeyAndOrderFront(nil)
+            sender.activate(ignoringOtherApps: true)
+            return false
+        }
         // A deliberate reopen with no windows showing is the user's recovery action.
         // Rebuild the menu bar item only when it is actually missing: the
         // pre-rebuild item has a settled frame, so iconIsOnScreen() is trustworthy
@@ -476,7 +502,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             if self.iconIsOnScreen(), !self.popover.isShown {
-                self.togglePopover()
+                self.showPopover()
             }
             if !self.popover.isShown {
                 self.openSettingsWindow()
@@ -554,7 +580,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         // the popover draw its native material and corners there.
         popover.hasFullSizeContent = PanelSurface.popoverHostsFullSizeContent
         popover.delegate = self
-        let host = NSHostingController(rootView: MenuPanelView())
+        // Local hit testing needs control roles even when no assistive app is running.
+        let host = NSHostingController(rootView: MenuPanelView(navigation: MenuPanelNavigation(),
+                                                               filePicker: popoverFilePicker)
+            .environment(\.accessibilityEnabled, true))
         host.sizingOptions = .preferredContentSize
         popover.contentViewController = host
         AppAppearanceController.shared.follow(panel: popover)
@@ -564,15 +593,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     /// opens it again rather than being lost to the fade.
     private var popoverIsOpen: Bool {
         popover.isShown && !popoverIsClosing
-    }
-
-    private func togglePopover(anchor button: NSStatusBarButton? = nil,
-                               anchorRect: NSRect? = nil) {
-        if popoverIsOpen {
-            closePopover(reason: .statusItem)
-            return
-        }
-        showPopover(anchor: button, anchorRect: anchorRect)
     }
 
     private func toggleMainPopover() {
@@ -590,10 +610,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
             }
             return
         }
-        if !popoverIsOpen {
-            MenuPanelFocus.shared.showNormalPanel()
+        if popoverIsOpen {
+            closePopover(reason: .statusItem)
+            return
         }
-        togglePopover(anchorRect: statusController?.mainItemAnchorRect())
+        // Only a page retained from the previous presentation gets a click-away glance.
+        let retainedContent = popoverLastWindowNumber == nil ? nil : popover.contentViewController?.viewIfLoaded
+        let previousPage = retainedContent.flatMap(PanelPageMarker.find)
+        MenuPanelFocus.shared.showNormalPanel()
+        showPopover(anchorRect: statusController?.mainItemAnchorRect())
+        if popoverIsOpen, let previousPage, let window = popover.contentViewController?.view.window,
+           previousPage.window === window {
+            PanelInteractionState.shared.viewKeepsPopoverOpen = false
+            reopenedPage = previousPage
+        }
     }
 
     /// Moves an open panel from a reading to the main status icon without
@@ -1270,7 +1300,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
             matching: [.leftMouseDown, .rightMouseDown]
         ) { [weak self] event in
             guard let self, self.popover.isShown else { return }
-            guard !PanelInteractionState.shared.preventsPopoverDismissal else { return }
+            guard !self.keepsPopoverOpen else { return }
             let point = NSEvent.mouseLocation
             guard self.statusController.containsStatusItem(at: point) == false else { return }
             let panelNumber = self.popover.contentViewController?.view.window?.windowNumber
@@ -1280,24 +1310,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
             self.closePopover(reason: .outsideClick)
         }
 
-        // Local events cover our own Settings window. Keep Settings + panel open
-        // when they sit side by side for live reordering, but close the panel if it
-        // overlaps Settings and the user clicks Settings to get it out of the way.
+        // Local events cover our own Settings window: a click there closes the
+        // panel like a click in any other app would.
         popoverLocalDismissMonitor = NSEvent.addLocalMonitorForEvents(
             matching: [.leftMouseDown, .rightMouseDown]
         ) { [weak self] event in
             guard let self, self.popover.isShown else { return event }
-            if self.shouldDismissPopover(forLocalEvent: event) {
-                self.logPanelDismissal(source: "settings-overlap", event: event,
-                                       location: NSEvent.mouseLocation)
-                self.closePopover(reason: .outsideClick)
-            }
+            self.handlePopoverMouseDown(event)
             return event
         }
 
         popoverKeyboardMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self else { return event }
             return self.handlePopoverKeyDown(event)
+        }
+    }
+
+    private func handlePopoverMouseDown(_ event: NSEvent) {
+        if let page = reopenedPage, page.isControlClick(event) {
+            PanelInteractionState.shared.viewKeepsPopoverOpen = true
+            reopenedPage = nil
+        }
+        if shouldDismissPopover(forLocalEvent: event) {
+            logPanelDismissal(source: "settings-overlap", event: event,
+                              location: NSEvent.mouseLocation)
+            closePopover(reason: .outsideClick)
         }
     }
 
@@ -1394,14 +1431,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         Self.menuBarLog.log("panel dismiss \(source, privacy: .public) inside=\(inside) point=\(point, privacy: .public) frame=\(box, privacy: .public) eventWindow=\(event?.windowNumber ?? 0) panelWindow=\(window?.windowNumber ?? 0)")
     }
 
+    private var keepsPopoverOpen: Bool {
+        popoverFilePicker.isPresenting || PanelInteractionState.shared.preventsPopoverDismissal
+    }
+
     private func shouldDismissPopover(forLocalEvent event: NSEvent) -> Bool {
-        guard !PanelInteractionState.shared.preventsPopoverDismissal else { return false }
-        guard let settingsWindow,
-              event.windowNumber == settingsWindow.windowNumber && event.windowNumber > 0,
-              let popoverFrame = popover.contentViewController?.view.window?.frame else {
-            return false
-        }
-        return settingsWindow.frame.intersects(popoverFrame)
+        guard !keepsPopoverOpen else { return false }
+        guard let settingsWindow else { return false }
+        return event.windowNumber == settingsWindow.windowNumber && event.windowNumber > 0
     }
 
     private func handlePopoverKeyDown(_ event: NSEvent) -> NSEvent? {
@@ -1509,6 +1546,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         guard !popoverIsClosing else { return }
 
         popoverIsClosing = true
+        popoverFilePicker.cancel()
         if animated, let window = popover.contentViewController?.view.window {
             fadeOutPopover(window)
         } else {
@@ -1586,10 +1624,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
            statusController?.containsStatusItem(at: NSEvent.mouseLocation) == true {
             return false
         }
-        return !PanelInteractionState.shared.preventsPopoverDismissal
+        return !keepsPopoverOpen
     }
 
     func popoverWillClose(_ notification: Notification) {
+        popoverFilePicker.cancel()
         popoverIsClosing = true
     }
 
@@ -1608,6 +1647,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         // metric anchor switch: the panel is about to be shown again in the
         // same turn, so the sampling and caches it is using stay alive.
         let recoveryAnchor = recoverForeignClose ? anchorAfterForeignClose() : nil
+        if recoveryAnchor == nil { reopenedPage = nil }
         if recoveryAnchor != nil {
             popoverIsSwitchingAnchor = true
             MenuPanelFocus.shared.setSwitchingMetricAnchor(true)
@@ -1661,6 +1701,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
                 guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey]
                         as? NSRunningApplication else { return }
                 self?.updatePanelActivationSource(.appActivated(app))
+                // ⌘Tab, the Dock or Spotlight switch apps without a click the
+                // dismissal monitors can see.
+                guard let self, app.processIdentifier != ownPID, self.popoverIsOpen,
+                      !PanelInteractionState.shared.preventsPopoverDismissal else { return }
+                self.closePopover(reason: .outsideClick)
             },
         ]
     }
@@ -2022,15 +2067,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     // MARK: - Windows
 
     func openSettingsWindow() {
-        // Intentionally does NOT close the panel: the panel uses applicationDefined
-        // dismissal, so it stays open beside Settings for a live preview.
         // Capture the destination before activation changes the key window.
         let targetScreen = (popover.isShown
             ? popoverAnchor?.screen ?? popover.contentViewController?.view.window?.screen
             : nil) ?? NSScreen.withMouse
+        // Opening Settings closes the panel unless a modal, picker, or operation
+        // is still active.
+        if popover.isShown, !PanelInteractionState.shared.hasWorkInProgress {
+            closePopover(reason: .action)
+        }
         let createdWindow = settingsWindow == nil
         if settingsWindow == nil {
-            let host = NSHostingController(rootView: SettingsView())
+            let host = NSHostingController(rootView: SettingsView(mediaFilePicker: settingsMediaFilePicker))
             // Empty on purpose: any automatic option here (.intrinsicContentSize,
             // .maxSize, .preferredContentSize) lets SwiftUI's content - which
             // varies wildly page to page, from a short toggle list to Kill
@@ -2100,6 +2148,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         // the hierarchy; the window itself is the only reliable signal here.
         SecureInputMonitor.shared.setSettingsWindowOpen(true)
         SettingsWindowVisibility.shared.set(true)
+        statusController?.setMicBadgeHeld(false)
         NotificationCenter.default.post(name: LaunchAtLoginSupport.settingsRefreshRequested, object: nil)
         DispatchQueue.main.async { [weak self] in
             guard let self, let window = self.settingsWindow else { return }
@@ -2121,12 +2170,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
             window.isReleasedWhenClosed = false
             window.isRestorable = false
             window.delegate = self
+            // Like Settings, which it usually opens from: it comes to the
+            // Space being shown, over a full-screen app too.
+            window.collectionBehavior = SettingsWindowSupport.feedbackCollectionBehavior
             window.center()
             feedbackWindow = window
         }
         feedbackWindow?.title = FeatureStrings.feedback(L10n.shared.language).windowTitle
-        NSApp.activate(ignoringOtherApps: true)
-        feedbackWindow?.makeKeyAndOrderFront(nil)
+        let screen = settingsWindow?.isVisible == true ? settingsWindow?.screen : NSScreen.withMouse
+        if isOnFullScreenSpace(screen) {
+            // Ordered in first, so activating has a window on this Space to
+            // go to instead of travelling to a desktop Space.
+            feedbackWindow?.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+            feedbackWindow?.makeKeyAndOrderFront(nil)
+        }
     }
 
     private func positionSettingsWindow(_ window: NSWindow, force: Bool, on targetScreen: NSScreen? = nil) {
@@ -2880,6 +2940,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         saveSettingsWindowSize(window)
     }
 
+    func windowDidBecomeKey(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, window === settingsWindow else { return }
+        statusController?.setMicBadgeHeld(false)
+    }
+
     func windowDidChangeOcclusionState(_ notification: Notification) {
         guard let window = notification.object as? NSWindow, window === settingsWindow else { return }
         // Minimized, on another Space or covered, Settings draws for nobody too.
@@ -2921,6 +2986,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
             }
         }
         if window === settingsWindow {
+            settingsMediaFilePicker.cancel()
             restoreSettingsLevelAfterWhatsNew()
             // Covers size changes that end without a live resize (zoom).
             saveSettingsWindowSize(window)

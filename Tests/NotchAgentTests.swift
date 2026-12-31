@@ -24,6 +24,7 @@ enum NotchAgentTests {
         HarnessReaderContractTests.run(suite)
         timestamps(suite)
         summary(suite)
+        daylightSavingHours(suite)
         AgentUsageSummaryCacheTests.run(suite)
         limits(suite)
         strip(suite)
@@ -238,6 +239,7 @@ enum NotchAgentTests {
                         && AgentPlans.claude(organizationType: nil, rateLimitTier: nil) == nil
                         // Pro has multiple monthly prices: https://learn.chatgpt.com/docs/pricing
                         && AgentPlans.codex(planType: "pro") == AgentPlan(name: "Pro", monthlyPrice: nil)
+                        && AgentPlans.codex(planType: "prolite") == AgentPlan(name: "Pro", monthlyPrice: nil)
                         && AgentPlans.codex(planType: "business") == AgentPlan(name: "Business", monthlyPrice: nil)
                         // Free and Go monthly prices: https://learn.chatgpt.com/docs/pricing
                         && AgentPlans.codex(planType: "free") == AgentPlan(name: "Free", monthlyPrice: 0)
@@ -1084,6 +1086,7 @@ enum NotchAgentTests {
         openCodeTwoUpgrade(suite, now: now)
         openCodeTwoHistory(suite)
         openCodeTwoCutStep(suite, now: now)
+        openCodeTwoCutStepNewPrompt(suite, now: now)
         openCodeTwoSlowStep(suite, now: now)
     }
 
@@ -1846,6 +1849,62 @@ enum NotchAgentTests {
                      "a step OpenCode 2 cut short and closed as the next one started does not finish the task")
     }
 
+    /// A new prompt after a step was cut short must not join the abandoned task.
+    private static func openCodeTwoCutStepNewPrompt(_ suite: TestSuite, now: Date) {
+        func at(_ seconds: TimeInterval) -> Date { Date(timeIntervalSince1970: seconds) }
+        let model = #""model":{"id":"ox-alpha","providerID":"stealth","variant":"default"}"#
+        let folder = FileManager.default.temporaryDirectory.appending(path: "vorss-opencode2-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let path = folder.appending(path: "opencode.db").path
+        guard openCodeExec(path, openCodeTwoTables + """
+        INSERT INTO session_v2 (id, project_id, slug, directory, version, time_created, time_updated)
+          VALUES ('ses_cut_new', 'global', 'cut-new', '/Users/me/code/cut', '2.0.27', 1790092000000, 1790092000000);
+        INSERT INTO session_message VALUES ('msg_u', 'ses_cut_new', 'user', 0, 1790092000000, 1790092000000,
+          '{"text":"","time":{"created":1790092000000}}');
+        INSERT INTO session_message VALUES ('msg_a1', 'ses_cut_new', 'assistant', 1, 1790092001000, 1790092001000,
+          '{"agent":"build",\(model),"content":[],"time":{"created":1790092001000}}');
+        """) else {
+            suite.expect(false, "an OpenCode 2 database opens with a step being written")
+            return
+        }
+        let cursor = AgentLogCursor(path: path, provider: .opencode)
+        let store = AgentUsageStore()
+        store.reportsTransitions = true
+        var events: [AgentUsageEvent] = []
+        func read(at seconds: TimeInterval) {
+            AgentOpenCodeReader.readAppended(cursor) { data in
+                let entries = AgentLogParser.parseOpenCode(data, state: &cursor.state, now: at(seconds))
+                events += store.apply(entries, file: "\(path)#\(cursor.state.session)", provider: .opencode,
+                                      tracksTurns: true, modified: now, now: at(seconds))
+            }
+        }
+        read(at: 1_790_092_002)
+        guard openCodeExec(path, """
+        UPDATE session_message SET time_updated = 1790092300000,
+          data = '{"agent":"build",\(model),"content":[],"time":{"created":1790092001000,"completed":1790092300000}}'
+          WHERE id = 'msg_a1';
+        """) else {
+            suite.expect(false, "OpenCode 2 closes the step it cut short")
+            return
+        }
+        read(at: 1_790_092_301)
+        suite.expect(events.isEmpty && store.live.count == 1 && cursor.state.openCodeSessions["ses_cut_new"]?.writingReplyID == "",
+                     "a cut-short step closes no turn, but no longer counts as being written")
+        guard openCodeExec(path, """
+        INSERT INTO session_message VALUES ('msg_u2', 'ses_cut_new', 'user', 2, 1790092901000, 1790092901000,
+          '{"text":"","time":{"created":1790092901000}}');
+        INSERT INTO session_message VALUES ('msg_a2', 'ses_cut_new', 'assistant', 3, 1790092902000, 1790092912000,
+          '{"agent":"build",\(model),"content":[],"finish":"stop","cost":0.125,"tokens":{"input":200,"output":40,"reasoning":0,"cache":{"read":0,"write":0}},"time":{"created":1790092902000,"completed":1790092912000}}');
+        """) else {
+            suite.expect(false, "OpenCode 2 saves a new prompt after the abandoned step")
+            return
+        }
+        read(at: 1_790_092_913)
+        suite.expect(events == [.finished(provider: .opencode, duration: 11, cost: 0.125, tokens: 240, project: "cut")],
+                     "a prompt after the idle wait closes the abandoned task quietly and measures only its own reply")
+    }
+
     private static func openCodeRead(_ cursor: AgentLogCursor, since horizon: Date = .distantPast) -> [[String: Any]] {
         var rows: [[String: Any]] = []
         AgentOpenCodeReader.readAppended(cursor, since: horizon) { data in
@@ -1963,6 +2022,31 @@ enum NotchAgentTests {
                                             since: horizon)
         suite.expect(found.map(\.path) == [database.path] && found.first?.provider == .opencode,
                      "OpenCode's database is found at its known path")
+
+        let home = FileManager.default.temporaryDirectory.appending(path: "vorss-opencode-orca-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let standardDb = home.appending(path: ".local/share/opencode/opencode.db")
+        let managedBase = home.appending(path: "Library/Application Support/orca/managed-data-accounts/opencode")
+        let accountADb = managedBase.appending(path: "acct-a/data/opencode/opencode.db")
+        let accountBDb = managedBase.appending(path: "acct-b/data/opencode/opencode.db")
+        let hiddenDb = managedBase.appending(path: ".hidden/data/opencode/opencode.db")
+        let snapshotDb = managedBase.appending(path: "acct-a/data/opencode/snapshot/project/opencode.db")
+        let accountsJson = managedBase.appending(path: "accounts.json")
+        for file in [standardDb, accountADb, accountBDb, hiddenDb, snapshotDb, accountsJson] {
+            try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            FileManager.default.createFile(atPath: file.path, contents: Data())
+        }
+        let roots = AgentLogRoot.all(home: home, providers: [.opencode])
+        let discovered = AgentLogReader.discover(roots, since: horizon)
+        let canonical = { (u: URL) in AgentLogRoot.canonical(u.deletingLastPathComponent()).appending(path: u.lastPathComponent).path }
+        let expected = Set([canonical(standardDb), canonical(accountADb), canonical(accountBDb)])
+        suite.expect(Set(discovered.map(\.path)) == expected && discovered.allSatisfy { $0.provider == .opencode },
+                     "OpenCode discovery finds Orca managed-account databases alongside the standard database")
+        suite.expect(roots.contains { $0.accepts(canonical(accountADb)) }
+                        && !roots.contains { $0.accepts(canonical(hiddenDb)) }
+                        && !roots.contains { $0.accepts(canonical(snapshotDb)) }
+                        && !roots.contains { $0.accepts(canonical(accountsJson)) },
+                     "Orca managed-account OpenCode root accepts only account data/opencode/opencode.db")
     }
 
     // MARK: OpenCode turns
@@ -2268,6 +2352,18 @@ enum NotchAgentTests {
                         && restarted.contains(.turnEnded(at(1_790_178_010), completed: true, duration: 10)),
                      "a reply to a newer prompt while an older reply never completed starts the task over from that prompt")
 
+        // OpenCode 2 killed in the middle of a reply has no parentID to match.
+        var killedTwo = AgentLogState()
+        _ = AgentLogParser.parseOpenCode(line(#"{"id":"u1","session_id":"s_k2","time_created":1790091300,"role":"user"}"#), state: &killedTwo, now: now)
+        _ = AgentLogParser.parseOpenCode(line(#"{"id":"a1","session_id":"s_k2","time_created":1790091301,"role":"assistant","version":2,"tokens":{"input":5}}"#), state: &killedTwo, now: now)
+        let laterTwo = AgentLogParser.parseOpenCode(line(#"{"id":"u2","session_id":"s_k2","time_created":1790178000,"role":"user"}"#), state: &killedTwo, now: now)
+        let restartedTwo = AgentLogParser.parseOpenCode(line(#"{"id":"a2","session_id":"s_k2","time_created":1790178001,"role":"assistant","version":2,"tokens":{"input":5},"finish":"stop","time":{"completed":1790178010000}}"#), state: &killedTwo, now: now)
+        suite.expect(laterTwo == [.turnActive(at(1_790_178_000))]
+                        && restartedTwo.starts(with: [.turnEnded(nil, completed: false, duration: nil), .turnBegan(at(1_790_178_000))])
+                        && restartedTwo.contains(.turnEnded(at(1_790_178_010), completed: true, duration: 10))
+                        && killedTwo.openCodeSessions["s_k2"]?.writingReplyID == "",
+                     "an OpenCode 2 reply that arrives completed after a killed reply restarts from the newer prompt and leaves none writing")
+
         // A prompt sent during a long command joins the task.
         var long = AgentLogState()
         var all: [AgentLogEntry] = []
@@ -2284,6 +2380,24 @@ enum NotchAgentTests {
                         && all.filter { if case .turnEnded = $0 { return true }; return false }
                             == [.turnEnded(at(1_790_092_410), completed: true, duration: 1010)],
                      "a prompt sent while a long command runs joins the task, which ends once")
+
+        // Same queued-prompt sequence in OpenCode 2, where rows omit parentID.
+        var longTwo = AgentLogState()
+        var allTwo: [AgentLogEntry] = []
+        for json in [
+            #"{"id":"u1","session_id":"s_l2","time_created":1790091400,"role":"user"}"#,
+            #"{"id":"a1","session_id":"s_l2","time_created":1790091401,"role":"assistant","version":2,"tokens":{"input":5}}"#,
+            #"{"id":"u2","session_id":"s_l2","time_created":1790091460,"role":"user"}"#,
+            #"{"id":"a1","session_id":"s_l2","time_created":1790091401,"role":"assistant","version":2,"tokens":{"input":9},"finish":"tool-calls","time":{"completed":1790091500000}}"#,
+            #"{"id":"a2","session_id":"s_l2","time_created":1790091501,"role":"assistant","version":2,"tokens":{"input":5},"finish":"stop","time":{"completed":1790091520000}}"#,
+        ] {
+            allTwo += AgentLogParser.parseOpenCode(line(json), state: &longTwo, now: now)
+        }
+        suite.expect(allTwo.filter { if case .turnBegan = $0 { return true }; return false }.count == 1
+                        && allTwo.filter { if case .turnEnded = $0 { return true }; return false }
+                            == [.turnEnded(at(1_790_091_520), completed: true, duration: 120)]
+                        && longTwo.openCodeSessions["s_l2"]?.writingReplyID == "",
+                     "an OpenCode 2 prompt sent while a reply is still being written joins the task, which ends once")
     }
 
     // MARK: OpenCode quiet sessions
@@ -2439,6 +2553,39 @@ enum NotchAgentTests {
         suite.expect(AgentUsageSummary.index(of: now, in: [now.addingTimeInterval(-10), now, now.addingTimeInterval(10)]) == 1
                         && AgentUsageSummary.index(of: now.addingTimeInterval(-20), in: [now]) == nil,
                      "a time falls in the last bucket that starts at or before it")
+    }
+
+    /// A local day is 23 or 25 hours when daylight saving changes, so the
+    /// Today chart cannot assume 24 bars.
+    private static func daylightSavingHours(_ suite: TestSuite) {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/Los_Angeles")!
+        // 8 March 2026 springs forward (23h); 1 November 2026 falls back (25h).
+        let changes = [(month: 3, day: 8, hours: 23), (month: 11, day: 1, hours: 25)]
+        for change in changes {
+            let today = calendar.date(from: DateComponents(year: 2026, month: change.month, day: change.day))!
+            let tomorrow = calendar.date(byAdding: .day, value: 1, to: today)!
+            func at(_ hour: Int, _ minute: Int = 0) -> Date {
+                calendar.date(from: DateComponents(year: 2026, month: change.month, day: change.day,
+                                                   hour: hour, minute: minute))!
+            }
+            func hour(after date: Date) -> Date {
+                calendar.date(byAdding: .hour, value: 1, to: date) ?? .distantFuture
+            }
+            let snapshot = AgentUsageSummary.snapshot(records: [record(.claude, at(23, 30), cost: 3)],
+                                                      limits: [:], live: [], plans: [:],
+                                                      providers: [.claude], now: at(23, 45), calendar: calendar)
+            let starts = snapshot.hours.map(\.start)
+            guard let first = starts.first, let last = starts.last else {
+                suite.expect(false, "a \(change.hours)-hour day produced no hour bars")
+                continue
+            }
+            let steps = zip(starts, starts.dropFirst()).allSatisfy { hour(after: $0) == $1 }
+            suite.expect(starts.count == change.hours && first == today && last < tomorrow
+                            && steps && hour(after: last) == tomorrow
+                            && snapshot.hours.filter { $0.total.cost == 3 }.map(\.start) == [at(23)],
+                         "a \(change.hours)-hour day has one bar per local hour, and 11:30 PM stays in the 11 PM bar")
+        }
     }
 
     private static func limits(_ suite: TestSuite) {
@@ -2612,6 +2759,12 @@ enum NotchAgentTests {
         suite.expect(NotchAgentSupport.stripReading(mixed, readout: .cost, display: .remaining, now: now) == "—"
                         && NotchAgentSupport.stripReading(mixed, readout: .tokens, display: .remaining, now: now) == "—",
                      "while Cursor works, a metered turn without any usage yet cannot give a positive lower bound")
+        let overlap = snapshot([session(.claude, startedAgo: 5), session(.codex, startedAgo: 1200)])
+        for readout in [NotchAgentReadout.elapsed, .limit] {
+            let reading = NotchAgentSupport.stripReadingDetails(overlap, readout: readout, display: .remaining, now: now)
+            suite.expect(reading.text == "20:00" && reading.provider == .codex,
+                         "the \(readout.rawValue) readout uses Codex's color while it shows Codex's elapsed time")
+        }
         let long = snapshot([session(.claude, startedAgo: 3723), session(.codex, startedAgo: 60)])
         suite.expect(NotchAgentSupport.stripReading(short, readout: .elapsed, display: .remaining, now: now) == "12:34"
                         && NotchAgentSupport.stripReading(long, readout: .elapsed, display: .remaining, now: now) == "1:02:03",
@@ -2675,6 +2828,78 @@ enum NotchAgentTests {
                         && NotchAgentSupport.restingLimit(resting, focus: .mostUsed, now: now)
                             .map { $0.provider == .claude && $0.window.usedPercent == 95 } == true,
                      "the resting island falls back to the most used window only when no account reports the chosen one")
+        let codexTight = AgentLimits(provider: .codex, windows: [
+            AgentLimitWindow(id: "cs", kind: .session, minutes: 300, scope: nil, usedPercent: 88,
+                             resetsAt: now.addingTimeInterval(3_600)),
+            AgentLimitWindow(id: "cw", kind: .weekly, minutes: 10_080, scope: nil, usedPercent: 40,
+                             resetsAt: now.addingTimeInterval(86_400))], observedAt: now, source: .sessionLog)
+        let together = snapshot([session(.claude, startedAgo: 754), session(.codex, startedAgo: 60)],
+                                limits: [.claude: limited.limits[.claude]!, .codex: codexTight])
+        suite.expect(NotchAgentSupport.stripReading(together, readout: .limit, display: .used, now: now)
+                        == AgentFormat.percent(0.88)
+                        && NotchAgentSupport.stripProvider(together, readout: .limit, focus: .mostUsed, now: now) == .codex,
+                     "with several agents working the strip shows the tightest limit in that agent's colour")
+        // Codex's session window renews with no new reading from either agent.
+        let renewedAt = now.addingTimeInterval(3_601)
+        suite.expect(NotchAgentSupport.stripReading(together, readout: .limit, display: .used, now: renewedAt)
+                        == AgentFormat.percent(0.79)
+                        && NotchAgentSupport.stripProvider(together, readout: .limit, focus: .mostUsed, now: renewedAt) == .claude,
+                     "once the tightest window renews, the number and its colour move to the other working agent together")
+        suite.expect(NotchAgentSupport.stripReading(together, readout: .limit, display: .used, focus: .weekly, now: now)
+                        == AgentFormat.percent(0.79)
+                        && NotchAgentSupport.stripProvider(together, readout: .limit, focus: .weekly, now: now) == .claude
+                        && NotchAgentSupport.stripReading(together, readout: .limit, display: .used, focus: .session, now: now)
+                            == AgentFormat.percent(0.88),
+                     "the tightest of the chosen windows wins, and an agent without one does not stand in for it")
+        let onlyClaude = snapshot([session(.claude, startedAgo: 754)], limits: [.claude: limited.limits[.claude]!, .codex: codexTight])
+        suite.expect(NotchAgentSupport.stripReading(onlyClaude, readout: .limit, display: .used, now: now)
+                        == AgentFormat.percent(0.79),
+                     "an idle agent's limit never reaches the strip")
+        let unlimitedFirst = snapshot([session(.claude, startedAgo: 754), session(.codex, startedAgo: 60)],
+                                      limits: [.codex: codexTight])
+        suite.expect(NotchAgentSupport.stripReading(unlimitedFirst, readout: .limit, display: .used, now: now)
+                        == AgentFormat.percent(0.88)
+                        && NotchAgentSupport.stripProvider(unlimitedFirst, readout: .elapsed, focus: .mostUsed, now: now) == .claude
+                        && NotchAgentSupport.stripSampleSnapshot(unlimitedFirst, provider: .claude, focus: .mostUsed, now: now)
+                            == unlimitedFirst,
+                     "a working agent without a known limit leaves the reading to one that has one, with no example data")
+        let tied = snapshot([session(.claude, startedAgo: 754), session(.codex, startedAgo: 60)],
+                            limits: [.claude: limited.limits[.claude]!,
+                                     .codex: AgentLimits(provider: .codex, windows: [
+                                        AgentLimitWindow(id: "t", kind: .weekly, minutes: 10_080, scope: nil, usedPercent: 79,
+                                                         resetsAt: now.addingTimeInterval(86_400))],
+                                                         observedAt: now, source: .sessionLog)])
+        suite.expect(NotchAgentSupport.stripProvider(tied, readout: .limit, focus: .mostUsed, now: now) == .claude,
+                     "on a tie the first working agent keeps the strip")
+        let aged = now.addingTimeInterval(AgentClaudeAppUsage.freshness)
+        func stale(_ snapshot: AgentUsageSnapshot, _ readout: NotchAgentReadout = .limit, account: Bool = false, at date: Date) -> Date? {
+            NotchAgentSupport.staleStripLimit(snapshot, readout: readout, focus: .mostUsed, claudeAccount: account, now: date)
+        }
+        suite.expect(stale(limited, at: aged) == now && stale(limited, at: aged.addingTimeInterval(-1)) == nil
+                        && stale(limited, at: now.addingTimeInterval(86_401)) == now,
+                     "the strip quiets a limit read as long ago as the card does, also once its window renewed")
+        suite.expect([.elapsed, .tokens, .cost].allSatisfy { stale(limited, $0, at: aged) == nil } && stale(short, at: aged) == nil,
+                     "a reading that is not a limit never looks old, nor the time in place of an unknown one")
+        let checked = now.addingTimeInterval(NotchAgentSupport.accountStaleness)
+        suite.expect(stale(limited, account: true, at: checked) == now && stale(limited, at: checked) == nil
+                        && NotchAgentSupport.staleLimit(resting, provider: .codex, claudeAccount: true, now: aged) == nil,
+                     "a chosen Claude profile's limit looks old as soon as its account card does, and only that one")
+        let codexLimited = snapshot([session(.codex, startedAgo: 754)], limits: [.claude: both, .codex: codexWeek])
+        suite.expect(stale(codexLimited, at: aged) == nil,
+                     "a working agent's current limit does not look old because of another agent's")
+        suite.expect(stale(together, at: aged) == nil && stale(together, at: renewedAt) == now,
+                     "staleness follows whichever working agent owns the tightest limit")
+        suite.expect(NotchAgentSupport.staleLimit(resting, provider: .claude, claudeAccount: false, now: aged) == now
+                        && NotchAgentSupport.staleLimit(resting, provider: .claude, claudeAccount: false, now: now) == nil
+                        && NotchAgentSupport.staleLimit(resting, provider: .codex, claudeAccount: false, now: aged) == nil
+                        && NotchAgentSupport.staleLimit(resting, provider: .cursor, claudeAccount: false, now: aged) == nil,
+                     "the resting island quiets only the allowance whose own reading is old")
+        suite.expect(NotchAgentSupport.limitOpacity(stale: true) < NotchAgentSupport.limitOpacity(stale: false),
+                     "an old limit shows quieter than a current one")
+        let english = Locale(identifier: "en_US")
+        let spoken = NotchAgentStrings.enUS.reading("21%", staleSince: Date().addingTimeInterval(-7_260), locale: english)
+        suite.expect(NotchAgentStrings.enUS.reading("21%", staleSince: nil, locale: english) == "21%"
+                        && spoken == "21%, Updated 2 hours ago", "VoiceOver says how old a quieter limit is")
         let expiredAt = now.addingTimeInterval(86_401)
         suite.expect(NotchAgentSupport.stripReading(limited, readout: .limit, display: .remaining, now: expiredAt)
                         == AgentFormat.percent(1),
@@ -2685,16 +2910,54 @@ enum NotchAgentTests {
                      "only a reading that gains or loses a character changes the strip's width")
         let geometry = NotchGeometry(screen: CGRect(x: 0, y: 0, width: 1512, height: 982), safeAreaTop: 32,
                                      cameraWidth: 185, layout: .spacious, compactSideRoom: 300)
-        suite.expect(geometry.compactAgentGeometry(wing: 57.2).compactActivityWingWidth == 58
-                        && geometry.compactAgentGeometry(wing: 57.2).compactActivitySize.width == 185 + 116,
-                     "the wings take the width the reading needs, with the camera between them")
-        suite.expect(geometry.compactAgentGeometry(wing: 12).compactActivityWingWidth == 44
-                        && geometry.compactAgentGeometry(wing: 300).compactActivityWingWidth == 80,
-                     "a wing is never narrower than the music strip's nor wider than the menus allow")
+        let strips = [599, 600, 3599, 3600].map { elapsed in
+            geometry.compactAgentGeometry(providers: 1, reading: AgentFormat.clock(TimeInterval(elapsed)))
+        }
+        let frames = strips.map { $0.frame(for: $0.compactActivitySize) }
+        suite.expect(frames.allSatisfy { $0.minX == frames[0].minX }
+                        && frames[0].maxX < frames[1].maxX && frames[1].maxX == frames[2].maxX
+                        && frames[2].maxX < frames[3].maxX,
+                     "a timer gaining digits grows only the reading side of a single-provider strip")
+        let many = geometry.compactAgentGeometry(providers: 5, reading: "9:59")
+        let frame = many.frame(for: many.compactActivitySize)
+        let wings = many.agentStripLayout?.wings ?? .zero
+        suite.expect(many.agentStripLayout?.visibleMarks == 5 && frame.minX < frames[0].minX
+                        && frame.maxX == frames[0].maxX && frame.minX + wings.leading == geometry.physicalCamera?.minX
+                        && frame.maxX - wings.trailing == geometry.physicalCamera?.maxX,
+                     "all five provider marks fit on their own side while the camera and reading stay in place")
         var crowded = geometry
+        crowded.compactSideRoom = 56.5
+        let clipped = crowded.compactAgentGeometry(providers: 5, reading: "1:00:00")
+        let limitedWings = clipped.agentStripLayout?.wings ?? .zero
+        suite.expect(clipped.agentStripLayout?.visibleMarks == 2 && limitedWings.leading <= 56
+                        && limitedWings.trailing == 56 && !clipped.compactActivityUsesFooter,
+                     "a crowded menu bar fits only whole marks and bounds the reading independently")
+        let fitted = NotchGeometry(screen: geometry.screen, safeAreaTop: 32, cameraWidth: 185,
+                                   physicalCameraX: geometry.screen.midX - 90, compactSideRoom: 200,
+                                   cameraFit: NotchCameraFit(width: -10, height: 0))
+        let fittedStrip = fitted.compactAgentGeometry(providers: 1, reading: "9:59")
+        let fittedLayout = fittedStrip.agentStripLayout!
+        let fittedFrame = fittedStrip.frame(for: fittedStrip.compactActivitySize)
+        let glyphEnd = fittedFrame.minX + fittedLayout.markInset + NotchAgentStripLayout.glyphSide(fittedLayout.markSize)
+        let readingStart = fittedFrame.maxX - fittedLayout.wings.trailing + fittedLayout.textCameraInset
+        suite.expect(glyphEnd <= fitted.physicalCamera!.minX - 6 && readingStart >= fitted.physicalCamera!.maxX + 6,
+                     "a narrowed manual fit leaves clearance at both physical edges of an off-center camera")
+        let picker = crowded.compactAgentGeometry(providers: 5, reading: "1:00:00", centered: true)
+        suite.expect(picker.surfaceShift == 0 && picker.compactActivitySize.width == 185 + 2 * 56,
+                     "the activity picker's header reserves both sides of the camera")
+        crowded.compactSideRoom = 43
+        suite.expect(crowded.compactAgentGeometry(providers: 1, reading: "1%").agentStripLayout?.visibleMarks == 1,
+                     "one whole mark can fit in less than 44 points")
+        let status = CGRect(x: geometry.screen.midX + 185 / 2 + 48, y: 950, width: 120, height: 32)
+        var uneven = geometry
+        uneven.compactMenuRoom = NotchMenuBarLayout.sideRoom(screen: geometry.screen, cameraWidth: 185,
+                                                             barHeight: 32, occupied: [status])
+        let unevenStrip = uneven.compactAgentGeometry(providers: 5, reading: "1:00:00")
+        suite.expect(unevenStrip.agentStripLayout?.visibleMarks == 5 && unevenStrip.frame(for: unevenStrip.compactActivitySize).maxX <= status.minX - 8,
+                     "a menu beside the timer leaves all five logos visible on the unobstructed side")
         crowded.compactSideRoom = 30
-        suite.expect(crowded.compactAgentGeometry(wing: 57).compactActivityWingWidth == 0
-                        && !crowded.compactAgentGeometry(wing: 57).compactActivityUsesFooter,
+        let bare = crowded.compactAgentGeometry(providers: 1, reading: "1:00:00")
+        suite.expect(bare.agentStripLayout?.visibleMarks == 0 && bare.compactActivitySize == CGSize(width: 185, height: 32),
                      "without room beside the camera the strip keeps to the cutout, never below it")
     }
 
@@ -3168,7 +3431,7 @@ enum NotchAgentTests {
     // MARK: Preferences and layout
 
     private static func agentDefaults(_ suite: TestSuite) {
-        let domain = "com.vorssaint.tests.agent-defaults.\(UUID().uuidString)"
+        let domain = "com.noctier.tests.agent-defaults.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: domain)!
         defer { defaults.removePersistentDomain(forName: domain) }
 
@@ -3215,7 +3478,7 @@ enum NotchAgentTests {
 
     /// Only what the person shows or is alerted about asks for the limits.
     private static func limitUse(_ suite: TestSuite) {
-        let domain = "com.vorssaint.tests.notch-agent-limits"
+        let domain = "com.noctier.tests.notch-agent-limits"
         let defaults = UserDefaults(suiteName: domain)!
         defaults.removePersistentDomain(forName: domain)
         defer { defaults.removePersistentDomain(forName: domain) }
@@ -3241,7 +3504,7 @@ enum NotchAgentTests {
     }
 
     private static func preferences(_ suite: TestSuite) {
-        let domain = "com.vorssaint.tests.notch-agents"
+        let domain = "com.noctier.tests.notch-agents"
         let defaults = UserDefaults(suiteName: domain)!
         defaults.removePersistentDomain(forName: domain)
         defer { defaults.removePersistentDomain(forName: domain) }
@@ -3275,17 +3538,19 @@ enum NotchAgentTests {
         suite.expect(NotchAgentSupport.cards(in: defaults) == [.trend, .spend, .limits, .live, .models, .resets],
                      "the saved order ignores unknown and repeated cards and appends new ones")
         defaults.set(false, forKey: DefaultsKey.notchAgentsCodex)
-        suite.expect(NotchAgentSupport.providers(in: defaults) == [.claude, .opencode, .copilot, .cursor], "an agent can be left out")
+        suite.expect(NotchAgentSupport.providers(in: defaults) == [.claude, .opencode, .copilot, .cursor, .antigravity, .gemini], "an agent can be left out")
         defaults.set(false, forKey: DefaultsKey.notchAgentsOpenCode)
-        suite.expect(NotchAgentSupport.providers(in: defaults) == [.claude, .copilot, .cursor], "OpenCode keeps its own preference")
+        suite.expect(NotchAgentSupport.providers(in: defaults) == [.claude, .copilot, .cursor, .antigravity, .gemini], "OpenCode keeps its own preference")
         defaults.set(false, forKey: DefaultsKey.notchAgentsCopilot)
-        suite.expect(NotchAgentSupport.providers(in: defaults) == [.claude, .cursor], "Copilot keeps its own preference")
+        suite.expect(NotchAgentSupport.providers(in: defaults) == [.claude, .cursor, .antigravity, .gemini], "Copilot keeps its own preference")
         var installed = AgentUsageSnapshot(loaded: true)
         installed.cursorProjectsFound = true
         suite.expect(NotchAgentSupport.pageProviders(snapshot: installed, hasCodexAccounts: false, hasClaudeAccount: false,
                                                      in: defaults) == [.cursor],
                      "the grid and its window can show Cursor before the first recorded turn")
         defaults.set(false, forKey: DefaultsKey.notchAgentsCursor)
+        defaults.set(false, forKey: DefaultsKey.notchAgentsAntigravity)
+        defaults.set(false, forKey: DefaultsKey.notchAgentsGemini)
         installed.seen.insert(.cursor)
         suite.expect(NotchAgentSupport.pageProviders(snapshot: installed, hasCodexAccounts: false, hasClaudeAccount: true,
                                                      in: defaults) == [.claude],
@@ -3366,6 +3631,8 @@ enum NotchAgentTests {
         suite.expect(NotchAgentCard.allCases.filter(\.followsPeriod) == [.spend, .trend, .models, .projects],
                      "the period in the island's top row covers spending, the trend, models and projects")
         suite.expect(NotchAgentSupport.contentHeight([[limits, codex], [trend]])
+                        == NotchAgentSupport.accountCardHeight + NotchAgentSupport.spacing + NotchAgentSupport.chartHeight
+                        && NotchAgentSupport.contentHeight([[codex], [trend]])
                         == NotchAgentSupport.cardHeight + NotchAgentSupport.spacing + NotchAgentSupport.chartHeight
                         && NotchAgentSupport.contentHeight([]) == 0,
                      "the page is as tall as its rows")
@@ -3378,8 +3645,8 @@ enum NotchAgentTests {
                         && geometry.expandedSize(module: .agents, agentsHeight: 0).height
                         == geometry.headerTopInset + geometry.headerChromeHeight + NotchLayout.emptyHeight,
                      "a short set of cards leaves a short island and a long one scrolls inside the budget")
-        let strip = geometry.compactAgentGeometry(wing: 72)
-        suite.expect(!strip.compactActivityUsesFooter && strip.compactActivityWingWidth == 72,
+        let strip = geometry.compactAgentGeometry(providers: 1, reading: "1:02:05")
+        suite.expect(!strip.compactActivityUsesFooter && strip.agentStripLayout?.visibleMarks == 1,
                      "a working agent stays beside the camera")
     }
 

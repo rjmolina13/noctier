@@ -39,7 +39,7 @@ jobs:
 
       - name: Selftest
         if: matrix.task == 'app'
-        run: ./build/Vorssaint --selftest
+        run: ./build/Noctier --selftest
 
       - name: Unit tests
         if: matrix.task == 'tests'
@@ -64,7 +64,7 @@ jobs:
 
       - name: Selftest
         if: matrix.task == 'app'
-        run: ./build/Vorssaint --selftest
+        run: ./build/Noctier --selftest
 
       - name: Package DMG
         if: matrix.task == 'app'

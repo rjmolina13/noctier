@@ -109,6 +109,13 @@ enum AgentUsageReadTests {
         }
         do { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
         catch { suite.expect(false, "the streaming fixture creates its folder: \(error)"); return }
+        let orcaAccount = folder.appending(path: "Library/Application Support/orca/managed-data-accounts/opencode/account-1/data/opencode")
+        do {
+            try FileManager.default.createDirectory(at: orcaAccount, withIntermediateDirectories: true)
+            suite.expect(AgentLogRoot.all(home: folder).contains {
+                $0.provider == .opencode && $0.url.path == AgentLogRoot.canonical(orcaAccount).path
+            }, "an OpenCode database under Orca's managed account is discovered")
+        } catch { suite.expect(false, "the Orca OpenCode fixture creates its folder: \(error)") }
         let now = Date()
         let timestamp = now.timeIntervalSince1970
         // A Codex conversation resumed after days of silence: its log was last
@@ -175,6 +182,7 @@ enum AgentUsageReadTests {
                 case .opencode: entries += AgentLogParser.parseOpenCode(line, state: &cursor.state, now: now)
                 case .copilot: entries += AgentLogParser.parseCopilot(line, state: &cursor.state, now: now)
                 case .cursor: entries += AgentLogParser.parseCursor(line, state: &cursor.state, now: now)
+                case .antigravity, .gemini: entries += provider.reader.parse(line, state: &cursor.state, now: now)
                 }
             }
             if provider == .copilot {

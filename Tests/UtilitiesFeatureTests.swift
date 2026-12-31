@@ -667,6 +667,26 @@ enum UtilitiesFeatureTests {
         suite.expect(TextSnippetSupport.decode(TextSnippetSupport.encode(storedSnippets)) == storedSnippets,
                "snippets round-trip through persistence")
         suite.expect(TextSnippetSupport.decode(nil).isEmpty, "no stored data means no snippets")
+
+        // One entry a newer build wrote must not cost the others, nor be lost
+        // when this build saves the list.
+        if let whole = TextSnippetSupport.encode(storedSnippets),
+           var raw = (try? JSONSerialization.jsonObject(with: whole)) as? [[String: Any]] {
+            raw[1]["expansion"] = "future"
+            let mixed = try? JSONSerialization.data(withJSONObject: raw)
+            suite.expect(TextSnippetSupport.decode(mixed) == [email, caseless],
+                   "an unreadable snippet leaves the readable ones in place")
+            let saved = TextSnippetSupport.encode([caseless], replacing: mixed)
+            let savedRaw = saved.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [[String: Any]]
+            suite.expect(TextSnippetSupport.decode(saved) == [caseless] && savedRaw?.count == 2
+                    && savedRaw?.last.map { NSDictionary(dictionary: $0) == NSDictionary(dictionary: raw[1]) } == true,
+                   "saving drops the deleted snippet and carries the unreadable one over unchanged")
+            suite.expect(TextSnippetSupport.decode(TextSnippetSupport.encode([], replacing: whole)).isEmpty,
+                   "deleting every readable snippet brings none back")
+            let restored = SettingsBackupSupport.configOverrides(from: [DefaultsKey.textSnippets: mixed as Any])
+            suite.expect(restored[DefaultsKey.textSnippets] as? Data == mixed,
+                   "a settings file holding one unreadable snippet still applies the list")
+        } else { suite.expect(false, "stored snippets are a JSON list") }
         let legacySnippetJSON = """
         [{"id":"1B6E2F0A-1111-4222-8333-444455556666","name":"Old","trigger":";old",\
         "replacement":"x","expansion":"afterDelimiter","enabled":true}]
@@ -926,6 +946,47 @@ enum UtilitiesFeatureTests {
                 && nowPlayingSnapshot?.appPID == 42
                 && nowPlayingSnapshot?.radialLabel == "Midnight City\nM83",
                "Now Playing metadata is sanitized into the radial label and floating card")
+        let spotifySnapshot = RadialNowPlayingSupport.snapshot(
+            info: [RadialNowPlayingSupport.titleKey: "Life Is Good (feat. Drake)",
+                   RadialNowPlayingSupport.artistKey: "Future",
+                   RadialNowPlayingSupport.albumKey: "High Off Life"],
+            isPlaying: true,
+            appBundleIdentifier: "com.spotify.client",
+            appPID: 77)
+        let spotifyPlayback = spotifySnapshot.map {
+            NotchPlayback(track: $0, isPlaying: true, elapsed: 0, duration: 180, rate: 1,
+                          sampledAt: Date(timeIntervalSinceReferenceDate: 0), canSeek: false)
+        }
+        suite.expect(spotifySnapshot?.artist == "Future"
+                && spotifySnapshot?.displayArtist == "Future, Drake"
+                && spotifySnapshot?.radialLabel == "Life Is Good (feat. Drake)\nFuture, Drake"
+                && spotifyPlayback.map { NotchMusicIdentity($0).artist } == "Future",
+               "Spotify featured credits join the displayed artist while metadata artist stays for lyrics and queue lookups")
+        let spotifyDuplicates = RadialNowPlayingSnapshot(
+            title: "Song (feat. Drake & 21 Savage) [ft. Future]", artist: "Future, DRAKE",
+            album: nil, artworkData: nil, appBundleIdentifier: "com.spotify.client", appPID: 77)
+        suite.expect(spotifyDuplicates.displayArtist == "Future, DRAKE, 21 Savage",
+               "Spotify display credits split multiple guests and skip names already in the artist field")
+        let ampersandBand = RadialNowPlayingSnapshot(
+            title: "Song (feat. X)", artist: "Earth, Wind & Fire", album: nil, artworkData: nil,
+            appBundleIdentifier: "com.spotify.client", appPID: 77)
+        let ampersandDuo = RadialNowPlayingSnapshot(
+            title: "Song (feat. X)", artist: "Simon & Garfunkel", album: nil, artworkData: nil,
+            appBundleIdentifier: "com.spotify.client", appPID: 77)
+        suite.expect(ampersandBand.displayArtist == "Earth, Wind & Fire, X"
+                && ampersandDuo.displayArtist == "Simon & Garfunkel, X",
+               "Spotify featured credits keep the original artist string verbatim when it contains & or commas")
+        let otherPlayer = RadialNowPlayingSnapshot(
+            title: "Life Is Good (feat. Drake)", artist: "Future", album: nil, artworkData: nil,
+            appBundleIdentifier: "com.apple.Music", appPID: 42)
+        suite.expect(otherPlayer.displayArtist == "Future"
+                && RadialNowPlayingSnapshot(title: "Life Is Good (feat. Drake)", artist: nil, album: nil,
+                                            artworkData: nil, appBundleIdentifier: "com.spotify.client",
+                                            appPID: 77).displayArtist == nil
+                && RadialNowPlayingSnapshot(title: "Song", artist: "Future", album: nil,
+                                            artworkData: nil, appBundleIdentifier: "com.spotify.client",
+                                            appPID: 77).displayArtist == "Future",
+               "the fallback only applies to Spotify metadata that has an artist and a featured title credit")
         suite.expect(RadialNowPlayingSupport.snapshot(info: nowPlayingInfo,
                                                 isPlaying: false,
                                                 appBundleIdentifier: "com.apple.Music",
@@ -1127,8 +1188,8 @@ enum UtilitiesFeatureTests {
         suite.expect(RadialMenuSupport.needsAccessibility([shortcutProfile]),
                "profile with keyboard shortcut slice needs Accessibility")
 
-        let profileTestDefaults = UserDefaults(suiteName: "com.vorssaint.tests.radialProfiles")!
-        profileTestDefaults.removePersistentDomain(forName: "com.vorssaint.tests.radialProfiles")
+        let profileTestDefaults = UserDefaults(suiteName: "com.noctier.tests.radialProfiles")!
+        profileTestDefaults.removePersistentDomain(forName: "com.noctier.tests.radialProfiles")
         profileTestDefaults.set(true, forKey: AppFeature.radialMenu.availabilityKey)
         profileTestDefaults.set(true, forKey: DefaultsKey.radialMenuEnabled)
 
@@ -1215,7 +1276,7 @@ enum UtilitiesFeatureTests {
                 && radialRowCode.contains(".manageButton")
                 && !radialRowCode.contains("ShortcutRecorderButton"),
                "the Keyboard Shortcuts page shows the wheels' shortcuts and links to their page instead of recording the role key")
-        profileTestDefaults.removePersistentDomain(forName: "com.vorssaint.tests.radialProfiles")
+        profileTestDefaults.removePersistentDomain(forName: "com.noctier.tests.radialProfiles")
 
         let testImage = NSImage(size: NSSize(width: 16, height: 16))
         testImage.lockFocus()
@@ -1244,8 +1305,8 @@ enum UtilitiesFeatureTests {
                 && RadialMenuSupport.claimedMouseButtons(iconProfilesData) == fullyDecodedButtons,
                "claimed mouse buttons read without the items match the full profile decode")
 
-        let legacyButtonDefaults = UserDefaults(suiteName: "com.vorssaint.tests.radialLegacyButton")!
-        legacyButtonDefaults.removePersistentDomain(forName: "com.vorssaint.tests.radialLegacyButton")
+        let legacyButtonDefaults = UserDefaults(suiteName: "com.noctier.tests.radialLegacyButton")!
+        legacyButtonDefaults.removePersistentDomain(forName: "com.noctier.tests.radialLegacyButton")
         legacyButtonDefaults.set(RadialMenuMouseTrigger.forward.rawValue,
                                  forKey: DefaultsKey.radialMenuMouseButton)
         suite.expect(RadialMenuSupport.claimedMouseButtons(nil, defaults: legacyButtonDefaults)
@@ -1254,7 +1315,7 @@ enum UtilitiesFeatureTests {
                                                          defaults: legacyButtonDefaults)
                 == [MouseButtonShortcutSupport.forwardButtonNumber],
                "claimed mouse buttons fall back to the legacy button key like the full decode")
-        legacyButtonDefaults.removePersistentDomain(forName: "com.vorssaint.tests.radialLegacyButton")
+        legacyButtonDefaults.removePersistentDomain(forName: "com.noctier.tests.radialLegacyButton")
 
         var reorderItems = [
             RadialMenuItem(kind: .app, name: "A"),

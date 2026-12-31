@@ -36,7 +36,7 @@ enum ClipboardFeatureTests {
         }
         typealias NSScreen = Screen
         enum UserDefaults {
-            static let name = "com.vorssaint.tests.clipboard-panel"
+            static let name = "com.noctier.tests.clipboard-panel"
             static let standard = Foundation.UserDefaults(suiteName: name)!
         }
         var quickLayout = ClipboardHistoryLayout.cards
@@ -65,6 +65,8 @@ enum ClipboardFeatureTests {
         var shelfDepartureWork: [() -> Void] = []
         func ensurePanel() -> NSPanel { openingPanel }
         func rememberPasteTarget() {}
+        func rememberKeyHolder() {}
+        func orderOutReturningKeys(_ panel: NSPanel) { panel.orderOut(nil) }
         func clearQuickBatchSelection() {}
         func resetQuickSelection() {}
         func installKeyMonitor(for panel: NSPanel) {}
@@ -105,9 +107,32 @@ enum ClipboardFeatureTests {
             var attachedSheet: Panel?
             var isVisible = false
             var isKeyWindow = false
+            /// AppKit hands the keyboard to the next window that takes it.
+            func orderOut(_ sender: Any?) {
+                isVisible = false
+                guard isKeyWindow else { return }
+                isKeyWindow = false
+                host?.keyWindow = host?.pinnedPad
+                host?.pinnedPad?.isKeyWindow = true
+            }
         }
+        typealias NSPanel = Panel
         var NSApp: QuickPasteHost { self }
         var keyWindow: Panel?
+        /// Another Vorssaint window left on screen over the app in use.
+        var pinnedPad: Panel?
+        var ownWindowKeepsKeys = false
+        func deactivate() {
+            keyWindow?.isKeyWindow = false
+            keyWindow = nil
+        }
+        func openHistoryWithKeys() {
+            rememberKeyHolder()
+            keyWindow?.isKeyWindow = false
+            panel?.isVisible = true
+            panel?.isKeyWindow = true
+            keyWindow = panel
+        }
         enum Sound {
             static func beep() { host?.events.append("beep") }
         }
@@ -234,7 +259,7 @@ enum ClipboardFeatureTests {
         var candidates: Set<String> = []
         var lookup: Set<String> = []
         var historyPanelWasKey = false
-        let ownBundleID: String? = "com.vorssaint.utils"
+        let ownBundleID: String? = "com.noctier.app"
         static var front: String?
         static func frontmostBundleID() -> String? { front }
     }
@@ -503,8 +528,8 @@ enum ClipboardFeatureTests {
                      "a copy naming an app that is not skipped is still recorded under that app")
         source.lookup = []
         source.candidates = ["com.apple.Safari"]
-        suite.expect(sourceCheck(declared: "com.vorssaint.utils").bundleID == nil,
-                     "text Vorssaint copies itself, such as recognized text, is not credited to the app in front")
+        suite.expect(sourceCheck(declared: "com.noctier.app").bundleID == nil,
+                     "text Noctier copies itself, such as recognized text, is not credited to the app in front")
         source.candidates = ["com.apple.Safari"]
         suite.expect(sourceCheck(declared: "com.apple.Notes").bundleID == "com.apple.Notes",
                      "an app that names itself on the pasteboard is believed over the app in front")
@@ -1193,8 +1218,8 @@ enum ClipboardFeatureTests {
         suite.expect(Defaults.registeredDefaults[DefaultsKey.clipboardHistoryLayout] as? String
                         == ClipboardHistoryLayout.list.rawValue,
                "the clipboard history opens as the list until the cards are chosen")
-        let layoutDefaults = UserDefaults(suiteName: "com.vorssaint.tests.clipboard-layout")!
-        layoutDefaults.removePersistentDomain(forName: "com.vorssaint.tests.clipboard-layout")
+        let layoutDefaults = UserDefaults(suiteName: "com.noctier.tests.clipboard-layout")!
+        layoutDefaults.removePersistentDomain(forName: "com.noctier.tests.clipboard-layout")
         suite.expect(ClipboardHistoryLayout.current(in: layoutDefaults) == .list,
                "an unset clipboard history layout reads as the list")
         layoutDefaults.set(ClipboardHistoryLayout.cards.rawValue, forKey: DefaultsKey.clipboardHistoryLayout)
@@ -1203,7 +1228,7 @@ enum ClipboardFeatureTests {
         layoutDefaults.set("grid", forKey: DefaultsKey.clipboardHistoryLayout)
         suite.expect(ClipboardHistoryLayout.current(in: layoutDefaults) == .list,
                "a layout this version does not know reads as the list")
-        layoutDefaults.removePersistentDomain(forName: "com.vorssaint.tests.clipboard-layout")
+        layoutDefaults.removePersistentDomain(forName: "com.noctier.tests.clipboard-layout")
         suite.expect(ClipboardHistoryLayout.cards.sideArrowsMoveSelection
                         && !ClipboardHistoryLayout.list.sideArrowsMoveSelection,
                "side arrows walk the cards, while the list leaves them to the search field")
@@ -1953,6 +1978,22 @@ enum ClipboardFeatureTests {
                     "clipboard image preview shows the dimensions")
         suite.expect(imageEntry.searchableText(imageLabel: "Imagem").contains("Imagem"),
                "clipboard image entries match the localized image word in search")
+        let svgEntry = ClipboardHistoryEntry(text: "",
+                                             kind: .image,
+                                             imageFile: "vector.svg",
+                                             imageHash: "svg1",
+                                             imageWidth: 120,
+                                             imageHeight: 80)
+        suite.expect(svgEntry.contentSearchText(imageLabel: "Image").contains("svg")
+                     && !svgEntry.contentSearchText(imageLabel: "Image").contains("png"),
+               "clipboard SVG entries are searchable by svg format")
+        suite.expect(ClipboardHistoryImageSupport.svgDimensions(from: Data([0x89, 0x50, 0x4E, 0x47])) == nil,
+               "SVG dimension check rejects non-SVG binary data")
+        if let validPNG = NSBitmapImageRep(cgImage: ScreenshotCanvasSupportTests.image(width: 4, height: 4))
+            .representation(using: .png, properties: [:]) {
+            suite.expect(ClipboardHistoryImageSupport.svgDimensions(from: validPNG) == nil,
+                   "SVG dimension check rejects raster PNG payloads")
+        }
         suite.expect(imageEntry.matchesContent(of: ClipboardHistoryEntry(text: "",
                                                                    kind: .image,
                                                                    imageFile: "b.png",
@@ -2171,10 +2212,11 @@ enum ClipboardFeatureTests {
         }
 
         ClipboardHistoryWriteTests.run(suite)
+        ClipboardUnreadableHistoryTests.run(suite)
         ClipboardHistoryImageEditorTests.run(suite)
         ClipboardHistoryAccessTests.run(suite)
 
-        let pasteboardAccess = GeneralPasteboardAccess(label: "Vorssaint.Tests.PasteboardAccess")
+        let pasteboardAccess = GeneralPasteboardAccess(label: "Noctier.Tests.PasteboardAccess")
         let pasteboardGroup = DispatchGroup()
         let pasteboardStateLock = NSLock()
         var activePasteboardOperations = 0
@@ -2313,6 +2355,35 @@ enum ClipboardFeatureTests {
         keyPanel.isKeyWindow = false
         overlay.paste(QuickPasteHost.App(isTerminated: false, processIdentifier: 811))
         suite.expect(overlay.pasteTargetPIDs == [811], "a resigned panel lets paste reach the captured process")
+        // A pinned Scratchpad stays on screen while another app is typed in.
+        func pickOverPad(padHadKeys: Bool = false, _ change: (QuickPasteHost) -> Void = { _ in }) -> QuickPasteHost {
+            let host = QuickPasteHost()
+            let pad = QuickPasteHost.Panel()
+            pad.isVisible = true
+            pad.isKeyWindow = padHadKeys
+            host.pinnedPad = pad
+            if padHadKeys { host.keyWindow = pad }
+            host.openHistoryWithKeys()
+            change(host)
+            if let panel = host.panel { host.orderOutReturningKeys(panel) }
+            host.paste(QuickPasteHost.App(isTerminated: false))
+            return host
+        }
+        let overPad = pickOverPad()
+        suite.expect(overPad.events == ["activate", "paste"] && overPad.pinnedPad?.isKeyWindow == false,
+                     "a pick reaches the app in use while a Scratchpad is pinned, found \(overPad.events)")
+        let fromPad = pickOverPad(padHadKeys: true)
+        suite.expect(fromPad.events.isEmpty && fromPad.pinnedPad?.isKeyWindow == true,
+                     "a Scratchpad being typed in gets its keyboard back and no paste, found \(fromPad.events)")
+        let clickedPad = pickOverPad { $0.ownWindowKeepsKeys = true }
+        suite.expect(clickedPad.pinnedPad?.isKeyWindow == true,
+                     "clicking the Scratchpad to leave the history leaves the keyboard with it")
+        let reopenedSliding = pickOverPad { $0.rememberKeyHolder() }
+        suite.expect(reopenedSliding.events == ["activate", "paste"],
+                     "reopening a history that still has the keys does not mistake it for another window")
+        let reopenedFromPad = pickOverPad(padHadKeys: true) { $0.rememberKeyHolder() }
+        suite.expect(reopenedFromPad.pinnedPad?.isKeyWindow == true,
+                     "reopening while it slides away remembers the window typed in before the first opening")
         let noPID = QuickPasteHost()
         noPID.paste(QuickPasteHost.App(isTerminated: false, processIdentifier: -1))
         suite.expect(noPID.events.isEmpty, "an unavailable process id cannot receive a paste")
@@ -2399,6 +2470,7 @@ enum ClipboardPreviewContract {
 
     class Fixture {
         func pruneQuickBatchSelection() {}
+        func discardUnreadableHistory() {}
         var latestPasteboardEntry: ClipboardHistoryEntry?
         var entriesStamp = 0
         var searchCache = ClipboardHistorySearchCache()
@@ -2581,7 +2653,8 @@ enum ClipboardPreviewContract {
                                                imageWidth: 1, imageHeight: 1, note: "Receipt")
         let notedFiles = ClipboardHistoryEntry(text: "", kind: .files, filePaths: ["/tmp/a.txt"], note: "Spec")
         service.setEntries([notedImage, notedFiles])
-        service.promoteImage((data: Data([1, 2, 3]), width: 1, height: 1), source: nil, keepsSource: true)
+        service.promoteImage((data: Data([1, 2, 3]), fileExtension: "png", width: 1, height: 1),
+                             source: nil, keepsSource: true)
         service.promoteFiles(["/tmp/a.txt"], source: nil, keepsSource: true)
         suite.expect(service.entries.first { $0.id == notedImage.id }?.note == "Receipt",
                      "copying the same image again keeps its note")
@@ -2590,6 +2663,31 @@ enum ClipboardPreviewContract {
         suite.expect(notedImage.searchableText(imageLabel: "Image").contains("Receipt")
                      && !notedImage.contentSearchText(imageLabel: "Image").contains("Receipt"),
                      "content-only search text leaves the note out")
+
+        let svgPayload = Data("""
+        <svg xmlns="http://www.w3.org/2000/svg" width="120" height="80" viewBox="0 0 120 80">
+          <rect width="120" height="80" fill="#ff0000"/>
+        </svg>
+        """.utf8)
+        ClipboardPreviewContract.Service.ClipboardImageStore.storedData.removeAll()
+        service.setEntries([])
+        service.promoteImage((data: svgPayload, fileExtension: "svg", width: 120, height: 80),
+                             source: "com.adobe.illustrator", keepsSource: false)
+        if let storedSVG = service.entries.first,
+           storedSVG.imageFile == "stored.svg",
+           let planned = ClipboardPreviewContract.Service.plannedWrite(for: [storedSVG]) {
+            let pasteboard = NSPasteboard.withUniqueName()
+            defer { pasteboard.releaseGlobally() }
+            let written = planned.write(to: pasteboard, isExpired: { false })
+            suite.expect(written?.succeeded == true
+                         && pasteboard.data(forType: .svgImage) == svgPayload
+                         && pasteboard.data(forType: .svgXML) == svgPayload
+                         && pasteboard.data(forType: .png) != nil
+                         && pasteboard.data(forType: .tiff) != nil,
+                         "pasting a stored SVG entry writes exact vector SVG data plus PNG and TIFF fallbacks")
+        } else {
+            suite.expect(false, "stored SVG entry builds a vector pasteboard write")
+        }
         service.setEntries([notedPin, noted])
         suite.expect(service.setNote(noted, to: "") && service.entries.first { $0.id == noted.id }?.note == nil,
                      "an empty draft removes the note")

@@ -1,24 +1,37 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Vorssaint
 
+import AppKit
 import SwiftUI
 
 /// Floating HUD that shows which files are held for a move (after ⌘X) and then
 /// confirms the move (after ⌘V). Lives in a borderless panel managed by
 /// `FinderCutPaste`.
+///
+/// The card can show two live parts at once: a move that is still running (or
+/// just finished) and a newer cut waiting underneath for its ⌘V. With only one
+/// part active it looks exactly as it always has.
 struct CutFeedbackView: View {
     @EnvironmentObject private var service: FinderCutPaste
     @ObservedObject private var l10n = L10n.shared
 
     private let maxRows = 5
 
+    private var hasMovingSection: Bool {
+        service.moveProgress != nil || service.movesInFlight > 0
+    }
+
     var body: some View {
-        Group {
+        VStack(alignment: .leading, spacing: 10) {
             if let result = service.lastResult {
                 resultBody(result)
-            } else if let progress = service.moveProgress {
-                movingBody(progress)
-            } else {
+            }
+            if hasMovingSection {
+                if service.lastResult != nil { Divider() }
+                movingBody(service.moveProgress)
+            }
+            if !service.marked.isEmpty {
+                if service.lastResult != nil || hasMovingSection { Divider() }
                 markedBody
             }
         }
@@ -29,9 +42,18 @@ struct CutFeedbackView: View {
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .strokeBorder(Color.white.opacity(0.12), lineWidth: 1)
+                // Decoration only: a hit-testable shape here swallows the
+                // drag handle's first click.
+                .allowsHitTesting(false)
         )
+        .overlayPreferenceValue(CutCancelButtonBoundsKey.self) { anchor in
+            GeometryReader { proxy in
+                CutPanelDragHandle(interactiveRects: anchor.map { [proxy[$0]] } ?? [])
+            }
+        }
         .animation(.easeOut(duration: 0.18), value: service.marked)
         .animation(.easeOut(duration: 0.18), value: service.lastResult)
+        .animation(.easeOut(duration: 0.18), value: service.movesInFlight)
     }
 
     // MARK: Marked for move
@@ -63,6 +85,7 @@ struct CutFeedbackView: View {
                 .buttonStyle(.plain)
                 .help(l10n.s.cutCancel)
                 .accessibilityLabel(l10n.s.cutCancel)
+                .anchorPreference(key: CutCancelButtonBoundsKey.self, value: .bounds) { $0 }
             }
 
             VStack(alignment: .leading, spacing: 5) {
@@ -95,7 +118,11 @@ struct CutFeedbackView: View {
 
     // MARK: Moving (cross-volume, issue #168)
 
-    private func movingBody(_ progress: FinderCutPaste.MoveProgress) -> some View {
+    /// `progress` is nil in the short moments before the move's first bar is
+    /// published (finding the folder, sizing the batch) and for same-volume
+    /// moves that finish as a rename. The section stays up either way so a
+    /// queued move never blinks out between jobs.
+    private func movingBody(_ progress: FinderCutPaste.MoveProgress?) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Image(systemName: "arrow.forward.circle")
@@ -104,7 +131,7 @@ struct CutFeedbackView: View {
                 Text(l10n.s.cutMovingTitle)
                     .font(.system(size: 13, weight: .semibold))
                 Spacer()
-                if progress.total > 1 {
+                if let progress, progress.total > 1 {
                     Text(String(format: l10n.s.cutMovingCountFormat,
                                 CutPasteProgressSupport.displayPosition(completed: progress.completed,
                                                                         total: progress.total),
@@ -113,17 +140,24 @@ struct CutFeedbackView: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            if let fraction = progress.fraction {
+            if let fraction = progress?.fraction {
                 ProgressView(value: fraction)
                     .progressViewStyle(.linear)
             } else {
                 ProgressView()
                     .progressViewStyle(.linear)
             }
-            Text(progress.currentName)
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-                .lineLimit(1).truncationMode(.middle)
+            if let progress {
+                Text(progress.currentName)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1).truncationMode(.middle)
+            }
+            if service.movesInFlight > 1 {
+                Text(String(format: l10n.s.cutQueuedCountFormat, service.movesInFlight - 1))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 
@@ -152,5 +186,53 @@ struct CutFeedbackView: View {
 
     private func movedText(_ count: Int) -> String {
         count == 1 ? l10n.s.cutMovedSingular : String(format: l10n.s.cutMovedPluralFormat, count)
+    }
+}
+
+/// Where the cancel button sits inside the card, so the drag handle can leave
+/// that spot to SwiftUI. Resolved against the card's own geometry by the
+/// overlay, which is also the handle's coordinate space.
+private struct CutCancelButtonBoundsKey: PreferenceKey {
+    static var defaultValue: Anchor<CGRect>? = nil
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        value = nextValue() ?? value
+    }
+}
+
+/// Transparent AppKit handle over the card that starts AppKit's own window
+/// drag. The card is shown while Finder has focus, so a SwiftUI drag gesture
+/// or the material view would either fight the moving window or swallow the
+/// first click; this view accepts that first click and lets the window
+/// background-drag from there, without activating Vorssaint or taking focus
+/// from Finder. Clicks inside `interactiveRects` (the cancel button) pass
+/// through to the SwiftUI controls underneath.
+private struct CutPanelDragHandle: NSViewRepresentable {
+    var interactiveRects: [CGRect]
+
+    func makeNSView(context: Context) -> HandleView {
+        let view = HandleView()
+        view.interactiveRects = interactiveRects
+        return view
+    }
+
+    func updateNSView(_ view: HandleView, context: Context) {
+        view.interactiveRects = interactiveRects
+    }
+
+    final class HandleView: NSView {
+        var interactiveRects: [CGRect] = []
+
+        override var isFlipped: Bool { true }
+        override var mouseDownCanMoveWindow: Bool { true }
+
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            let local = superview.map { convert(point, from: $0) } ?? point
+            guard !interactiveRects.contains(where: { $0.insetBy(dx: -2, dy: -2).contains(local) }) else {
+                return nil
+            }
+            return super.hitTest(point)
+        }
     }
 }

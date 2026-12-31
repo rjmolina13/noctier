@@ -34,6 +34,7 @@ struct SettingsSearchState: Equatable {
             DefaultsKey.notchHideUntilHover, DefaultsKey.notchHoverExpands, DefaultsKey.notchAgentsClaude,
             DefaultsKey.notchRestingGlass,
             DefaultsKey.notchAgentsLiveActivity, DefaultsKey.notchAgentsFinishAlert, DefaultsKey.notchAgentsLimitAlert,
+            DefaultsKey.notchAgentsAntigravity, DefaultsKey.notchAgentsAntigravityHooks,
             DefaultsKey.notchCommandBar, DefaultsKey.notchMascotVisits, DefaultsKey.monitorAlertCPU,
             DefaultsKey.monitorAlertCPUTemperature, DefaultsKey.monitorAlertDisk,
             DefaultsKey.monitorAlertBattery, DefaultsKey.monitorAlertBatteryTemperature,
@@ -133,7 +134,6 @@ enum SettingsDirectory {
             }
         guard let essentials = grouped.first(where: { $0.id == 0 }) else { return grouped }
         let categories = FeatureStrings.settingsCategories(language)
-        // Monitor keeps its tool rows, such as Fan Control, beside it.
         let core = essentials.items.filter { item in
             switch item.id {
             case .page(.general), .page(.features),
@@ -246,12 +246,55 @@ enum SettingsDirectory {
         let brightness = FeatureStrings.brightness(language)
         let bluetooth = FeatureStrings.bluetoothSleep(language)
         let barStyle = FeatureStrings.menuBarAppearance(language)
+        let customStats = FeatureStrings.menuBarCustomStats(language)
         let previews = FeatureStrings.windowPreviewExclusions(language)
         let notch = FeatureStrings.notch(language)
         let notchEditor = FeatureStrings.notchEditor(language)
         let notchMusic = FeatureStrings.notchMusicExtras(language)
         let notchCalendar = FeatureStrings.notchCalendar(language)
         let notchAgents = FeatureStrings.notchAgents(language)
+        let agy = FeatureStrings.antigravityAgent(language)
+        let tray = FeatureStrings.menuBarTray(language)
+        let trayAuto = FeatureStrings.menuBarTrayAutomation(language)
+        let trayApp = FeatureStrings.menuBarTrayAppearance(language)
+        let trayKeywords: [String] = [
+            tray.pageSubtitle, tray.enableToggle,
+            tray.compatibilityCardTitle, tray.activeEngineLabel,
+            tray.engineModeLabel, tray.accessibilityTitle,
+            tray.screenRecordingTitle, tray.layoutCardTitle,
+            tray.alwaysHiddenEnabledToggle, tray.iceBarCardTitle,
+            tray.iceBarEnableToggle, tray.iceBarLocationLabel,
+            tray.iceBarMonochromeToggle, tray.iceBarLiveCaptureToggle,
+            tray.triggersCardTitle, tray.showOnClickToggle,
+            tray.showOnHoverToggle, tray.hoverDelayLabel,
+            tray.showOnScrollToggle, tray.showOnDoubleClickToggle,
+            tray.hapticsToggle, tray.autoRehideToggle,
+            tray.autoRehideDelayLabel, tray.rehideOnClickOutsideToggle,
+            tray.rehideOnAppSwitchToggle, tray.hotkeysIconCardTitle,
+            tray.toggleShortcutLabel, tray.searchShortcutLabel,
+            tray.toggleStyleLabel, tray.customSymbolLabel,
+            tray.customImageLabel, tray.spacingCardTitle,
+            tray.spacingPresetsLabel, tray.refreshSystemIconsToggle,
+            tray.relaunchAccessoryAppsToggle,
+            tray.iconSpacingLabel, tray.selectionPaddingLabel,
+            tray.sectionAlwaysShown, tray.sectionHidden,
+            tray.sectionAlwaysHidden,
+            trayAuto.cardTitle, trayAuto.autoExpandWideTitle,
+            trayAuto.wideThresholdTitle, trayAuto.autoIceBarNotchTitle,
+            trayAuto.suppressFullscreenTitle, trayAuto.expandBatteryTitle,
+            trayAuto.hideFocusTitle, trayAuto.perDisplayProfilesTitle,
+            trayAuto.appRulesTitle,
+            trayApp.cardTitle, trayApp.enableToggle,
+            trayApp.shapeLabel, trayApp.cornerRadiusLabel,
+            trayApp.tintEnableToggle, trayApp.tintKindLabel,
+            trayApp.tintColorLabel, trayApp.tintStartColorLabel,
+            trayApp.tintEndColorLabel, trayApp.tintOpacityLabel,
+            trayApp.borderEnableToggle, trayApp.borderColorLabel,
+            trayApp.borderWidthLabel, trayApp.shadowEnableToggle,
+            trayApp.screenCornersToggle, trayApp.screenCornerRadiusLabel,
+            trayApp.rightClickToggle,
+            "ice", "ice bar", "menu bar", "tray", "bartender"
+        ]
         let notchLowBattery = NotchLowBatteryStrings.localized(language)
         var liquidGlass: [String] = []
 #if compiler(>=6.2)
@@ -268,7 +311,7 @@ enum SettingsDirectory {
         let hoverDelay = hover || (hideFullscreen && state.on(DefaultsKey.notchHoverInFullscreen))
         let batteryRest = state.hardware.battery && state.batteryRest
         let tintedBattery = batteryRest && state.on(DefaultsKey.notchLowBatteryTint)
-        let islandTerms: [SettingsSearchTerms] = [
+        var islandTerms: [SettingsSearchTerms] = [
             .init([notchEditor.layout, notch.size, notch.translucentBackground, notch.showOutline], notch: .layout),
             .init([notch.restingGlass], notch: .layout),
             .init([notch.restingGlassTransparency, notch.restingGlassFrost], notch: .layout,
@@ -294,40 +337,49 @@ enum SettingsDirectory {
             .init([FeatureStrings.notchClipboardSize(language).entrySize], feature: .clipboardHistory,
                   notch: .module(.clipboard), when: state.on(DefaultsKey.notchClipboardWindow)),
             .init(["camera"], feature: .cameraPreview, notch: .module(.camera)),
-            .init([notchAgents.title, "Claude", "Codex", "OpenCode", "GitHub Copilot", "Cursor", "AI", "tokens", notchAgents.resetsCard,
+        ]
+        islandTerms.append(contentsOf: [
+            SettingsSearchTerms([notchAgents.title, "Claude", "Codex", "OpenCode", "GitHub Copilot", "Cursor", "Antigravity", "Gemini CLI", "AI", "tokens", notchAgents.resetsCard,
                    notchAgents.limitsAs, notchAgents.limitFocus, notchAgents.liveActivity, notchAgents.finishAlert,
                    notchAgents.limitAlert, notchAgents.budget, notchAgents.priceUpdates], feature: .notchAgents, notch: .module(.agents)),
-            .init([notchAgents.readout], feature: .notchAgents, notch: .module(.agents), when: state.on(DefaultsKey.notchAgentsLiveActivity)),
-            .init([notchAgents.finishAfter], feature: .notchAgents, notch: .module(.agents), when: state.on(DefaultsKey.notchAgentsFinishAlert)),
-            .init([notchAgents.limitAt], feature: .notchAgents, notch: .module(.agents), when: state.on(DefaultsKey.notchAgentsLimitAlert)),
-            .init([FeatureStrings.claudeAccount(language).title], feature: .notchAgents,
+            SettingsSearchTerms([agy.sectionTitle, agy.installHook, agy.removeHook,
+                   agy.hooksToggle, agy.approvalsToggle, agy.questionAlertToggle,
+                   agy.statusLineToggle, agy.liveDiffsToggle, agy.quotaPollingToggle],
+                  feature: .notchAgents, notch: .module(.agents), when: state.on(DefaultsKey.notchAgentsAntigravity)),
+            SettingsSearchTerms([notchAgents.readout], feature: .notchAgents, notch: .module(.agents), when: state.on(DefaultsKey.notchAgentsLiveActivity)),
+            SettingsSearchTerms([notchAgents.finishAfter], feature: .notchAgents, notch: .module(.agents), when: state.on(DefaultsKey.notchAgentsFinishAlert)),
+            SettingsSearchTerms([notchAgents.limitAt], feature: .notchAgents, notch: .module(.agents), when: state.on(DefaultsKey.notchAgentsLimitAlert)),
+            SettingsSearchTerms([FeatureStrings.claudeAccount(language).title], feature: .notchAgents,
                   notch: .module(.agents), when: state.on(DefaultsKey.notchAgentsClaude)),
-            .init([notchEditor.activity, notchEditor.resting, notch.coverMenus, notchEditor.feedback, notch.inputSource,
+        ])
+        islandTerms.append(contentsOf: [
+            SettingsSearchTerms([notchEditor.activity, notchEditor.resting, notch.coverMenus, notchEditor.feedback, notch.inputSource,
                    notch.newTrack, lockScreen.title, lockScreen.sounds, lockScreen.show], notch: .activity),
-            .init([notch.levelBelow], feature: .mixer, notch: .activity, when: state.on(DefaultsKey.notchVolume)),
-            .init([notch.levelBelow], feature: .brightness, notch: .activity,
+            SettingsSearchTerms([notch.levelBelow], feature: .mixer, notch: .activity, when: state.on(DefaultsKey.notchVolume)),
+            SettingsSearchTerms([notch.levelBelow], feature: .brightness, notch: .activity,
                   when: (state.on(DefaultsKey.notchBrightness) && state.on(DefaultsKey.brightnessControlEnabled))
                       || (state.on(DefaultsKey.notchKeyboardLight) && state.hardware.keyboardLight)),
-            .init([notchLowBattery.title], feature: .monitorPower, notch: .activity, when: batteryRest),
-            .init([notchLowBattery.threshold, notchLowBattery.early, notchLowBattery.menuBar],
+            SettingsSearchTerms([notchLowBattery.title], feature: .monitorPower, notch: .activity, when: batteryRest),
+            SettingsSearchTerms([notchLowBattery.threshold, notchLowBattery.early, notchLowBattery.menuBar],
                   feature: .monitorPower, notch: .activity, when: tintedBattery),
-            .init([notchLowBattery.earlyThreshold], feature: .monitorPower, notch: .activity,
+            SettingsSearchTerms([notchLowBattery.earlyThreshold], feature: .monitorPower, notch: .activity,
                   when: tintedBattery && state.on(DefaultsKey.notchLowBatteryEarly)),
-            .init([notchEditor.behavior, notchEditor.opening, s.quickToolShortcutToggle,
+            SettingsSearchTerms([notchEditor.behavior, notchEditor.opening, s.quickToolShortcutToggle,
                    FeatureStrings.notchGestures(language).title, notch.hapticFeedback, notchEditor.reopening,
                    notchEditor.openActivity, notch.display, notch.hideInFullscreen, notchEditor.destinations,
-                   notch.panel, notch.tools, notch.files, notch.captures, notchEditor.privacy, notch.showInCaptures,
+                   notch.panel, s.launcherName, s.shelfName, notch.captures, notchEditor.privacy, notch.showInCaptures,
                    notchEditor.hideMenuBarIcon], notch: .behavior),
-            .init([notchEditor.hiddenShowsActivity], notch: .behavior, when: hover && state.on(DefaultsKey.notchHideUntilHover)),
-            .init([notchEditor.activationTime], notch: .behavior, when: hoverDelay),
-            .init([notchEditor.closeOnPointerExit], notch: .behavior, when: !hover),
-            .init([notchEditor.closeTime], notch: .behavior,
+            SettingsSearchTerms([notchEditor.hiddenShowsActivity], notch: .behavior, when: hover && state.on(DefaultsKey.notchHideUntilHover)),
+            SettingsSearchTerms([notchEditor.activationTime], notch: .behavior, when: hoverDelay),
+            SettingsSearchTerms([notchEditor.closeOnPointerExit], notch: .behavior, when: !hover),
+            SettingsSearchTerms([notchEditor.closeTime], notch: .behavior,
                   when: (hoverDelay && state.on(DefaultsKey.notchHoverExpands))
                       || (!hover && state.on(DefaultsKey.notchCloseOnPointerExit))),
-            .init([notch.hoverInFullscreen], notch: .behavior, when: hideFullscreen),
-        ] + [AppFeature.screenshot, .screenRecorder, .screenOCR, .colorPicker].map {
+            SettingsSearchTerms([notch.hoverInFullscreen], notch: .behavior, when: hideFullscreen),
+        ])
+        islandTerms.append(contentsOf: [AppFeature.screenshot, .screenRecorder, .screenOCR, .colorPicker].map {
             SettingsSearchTerms([notch.captureActivity], feature: $0, notch: .module(.captures))
-        }
+        })
         return [
             (categories.essentials, [
                 SettingsDirectoryItem(page: .general, title: s.tabGeneral, icon: "gearshape",
@@ -364,6 +416,8 @@ enum SettingsDirectory {
                                                         .powerToggle,
                                                       FeatureStrings.keepAwakeAutomation(language)
                                                         .pauseWhenLockedToggle,
+                                                      FeatureStrings.antigravityAgent(language)
+                                                        .keepAwakeWaitForAgents,
                                                       FeatureStrings.keepAwakeDisplaySleep(language)
                                                         .allowDisplaySleep,
                                                       s.keepAwakeOptions, s.keepAwakeAutoStart,
@@ -393,7 +447,15 @@ enum SettingsDirectory {
                                        ]),
                 SettingsDirectoryItem(page: .monitor, title: s.tabMonitor, icon: "chart.line.uptrend.xyaxis",
                                        keywords: [s.menuBarSpacingLabel, s.menuBarHideIconToggle, barStyle.label,
-                                                  barStyle.bars, barStyle.values, s.monitorSeparateMenuBarMetrics,
+                                                  barStyle.bars, barStyle.values, customStats.toggleTitle,
+                                                  customStats.spacingCustom, customStats.spacingSliderTitle,
+                                                  customStats.dynamicSpacingTitle, customStats.iconSpacingToggle,
+                                                  customStats.iconSpacingTitle, customStats.verticalPositionTitle,
+                                                  customStats.typographySectionTitle, customStats.valueFontSectionTitle,
+                                                  customStats.labelFontSectionTitle, customStats.fontFamilyTitle,
+                                                  customStats.fontWeightTitle, customStats.valueFontSizeTitle,
+                                                  customStats.labelFontSizeTitle, customStats.labelValueSpacingTitle,
+                                                  s.monitorSeparateMenuBarMetrics,
                                                   s.monitorIntervalLabel, s.temperatures, GraphScaleStrings.localized(language).title],
                                        featureKeywords: [
                                         (.monitorMemory, [s.monitorMemoryPressureDot, s.monitorMemoryMetricLabel]),
@@ -577,6 +639,10 @@ enum SettingsDirectory {
                                       keywords: ["port", "ports", "listening", "socket", "PID", "kill port"]),
             ]),
             (categories.utilities, [
+                SettingsDirectoryItem(page: .menuBarTray,
+                                      title: tray.pageTitle,
+                                      icon: "menubar.rectangle",
+                                      keywords: trayKeywords),
                 SettingsDirectoryItem(page: .notch,
                                       title: notch.title,
                                       icon: "macbook",
@@ -616,7 +682,7 @@ enum SettingsDirectory {
                                         (.wallpaper,
                                          [FeatureStrings.wallpaper(language).pageTitle]),
                                         (.scratchpad, [FeatureStrings.scratchpad(language).pageTitle]),
-                                        (.cleaningMode, [s.cleaningMenuItem, s.cleaningKeepScreenVisibleToggle]),
+                                        (.cleaningMode, [s.cleaningMenuItem, s.cleaningKeepScreenVisibleToggle, s.cleaningBuiltInOnlyToggle]),
                                        ]),
                 SettingsDirectoryItem(page: .screenshot,
                                        title: FeatureStrings.screenshot(language).screenCaptureTitle,

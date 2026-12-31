@@ -286,6 +286,11 @@ enum SettingsFeatureTests {
         }
 
         let monitor = FeatureSettingsDestination(.monitor)
+        let fan = FeatureStrings.fanControl(.enUS)
+        let menuBar = FeatureSettingsDestination(.general, sectionAnchor: .panelConfiguration)
+        verify(fan.title, opens: menuBar, commandID: "settings.feature.fanControl")
+        verify(fan.menuBarTitle, opens: monitor, commandID: "settings.monitor")
+        verify(fan.menuBarTitle, opens: monitor, commandID: "settings.monitor", shown: false, without: [.fanControl])
         let displays = FeatureStrings.brightness(.enUS)
         for (enabled, speakers) in [(false, true), (true, false), (true, true)] {
             defaults.set(enabled, forKey: DefaultsKey.brightnessControlEnabled)
@@ -397,18 +402,18 @@ enum SettingsFeatureTests {
             renamePattern: MediaImageRenamePattern("{name}-{index}"))
         // MARK: Settings backup
 
-        suite.expect(SettingsBackupSupport.command(in: ["Vorssaint", "--export-settings", "out.plist"])
+        suite.expect(SettingsBackupSupport.command(in: ["Noctier", "--export-settings", "out.plist"])
                 == .export(path: "out.plist")
-                && SettingsBackupSupport.command(in: ["Vorssaint", "--import-settings", "./-in.plist"])
+                && SettingsBackupSupport.command(in: ["Noctier", "--import-settings", "./-in.plist"])
                 == .import(path: "./-in.plist"),
                "the backup flags take the file that follows them")
-        suite.expect(SettingsBackupSupport.command(in: ["Vorssaint", "--import-settings"])
+        suite.expect(SettingsBackupSupport.command(in: ["Noctier", "--import-settings"])
                 == .missingFile(flag: "--import-settings")
-                && SettingsBackupSupport.command(in: ["Vorssaint", "--export-settings", "--selftest"])
+                && SettingsBackupSupport.command(in: ["Noctier", "--export-settings", "--selftest"])
                 == .missingFile(flag: "--export-settings"),
                "a backup flag without a file is reported rather than treated as one")
-        suite.expect(SettingsBackupSupport.command(in: ["Vorssaint"]) == nil
-                && SettingsBackupSupport.command(in: ["Vorssaint", "--selftest"]) == nil,
+        suite.expect(SettingsBackupSupport.command(in: ["Noctier"]) == nil
+                && SettingsBackupSupport.command(in: ["Noctier", "--selftest"]) == nil,
                "a normal launch is not a backup command")
 
         for flags in [
@@ -416,16 +421,16 @@ enum SettingsFeatureTests {
             ["--export-settings", "--import-settings", "backup.plist"],
             ["--export-settings", "one.plist", "--export-settings", "two.plist"],
         ] {
-            suite.expect(SettingsBackupSupport.command(in: ["Vorssaint"] + flags) == .conflictingFlags,
+            suite.expect(SettingsBackupSupport.command(in: ["Noctier"] + flags) == .conflictingFlags,
                          "conflicting or repeated backup flags cannot choose an operation")
         }
         for arguments in [
-            ["Vorssaint", "--export-settings", "--uninstall"],
-            ["Vorssaint", "--export-settings", "--mouse-acceleration-cleanup"],
-            ["Vorssaint", "--export-settings", "--super-key-mapping-cleanup", "capsLock"],
-            ["Vorssaint", "--selftest", "--import-settings"],
-            ["Vorssaint", "--import-settings", "--export-settings", "backup.plist"],
-            ["Vorssaint", "--export-settings", "backup.plist"],
+            ["Noctier", "--export-settings", "--uninstall"],
+            ["Noctier", "--export-settings", "--mouse-acceleration-cleanup"],
+            ["Noctier", "--export-settings", "--super-key-mapping-cleanup", "capsLock"],
+            ["Noctier", "--selftest", "--import-settings"],
+            ["Noctier", "--import-settings", "--export-settings", "backup.plist"],
+            ["Noctier", "--export-settings", "backup.plist"],
         ] {
             CommandDispatchHost.CommandLine.arguments = arguments
             CommandDispatchHost.SettingsBackup.commands = []
@@ -434,7 +439,7 @@ enum SettingsFeatureTests {
                          == [SettingsBackupSupport.command(in: arguments)!],
                          "the production entry point dispatches backup mode before other modes")
         }
-        CommandDispatchHost.CommandLine.arguments = ["Vorssaint", "--super-key-mapping-cleanup", "capsLock"]
+        CommandDispatchHost.CommandLine.arguments = ["Noctier", "--super-key-mapping-cleanup", "capsLock"]
         CommandDispatchHost.SettingsBackup.commands = []
         CommandDispatchHost.run()
         suite.expect(CommandDispatchHost.SettingsBackup.commands.isEmpty,
@@ -569,6 +574,8 @@ enum SettingsFeatureTests {
                "a backup keeps the choice of every display")
         suite.expect(backupKeys.contains(DefaultsKey.cleaningModeKeepScreenVisible),
                "the cleaning mode keep screen visible choice travels with the settings backup")
+        suite.expect(backupKeys.contains(DefaultsKey.cleaningModeBuiltInOnly),
+               "the cleaning mode built-in display choice travels with the settings backup")
         suite.expect(backupKeys.contains(DefaultsKey.appearance),
                "the light or dark choice travels with the settings backup")
         suite.expect(Set([
@@ -808,6 +815,9 @@ enum SettingsFeatureTests {
                 && backupKeys.contains(DefaultsKey.fanControlMode)
                 && backupKeys.contains(DefaultsKey.fanControlCoolingLevel)
                 && backupKeys.contains(DefaultsKey.fanControlCurves)
+                && backupKeys.contains(DefaultsKey.fanControlCurveHysteresis)
+                && backupKeys.contains(DefaultsKey.fanControlCurveDownshiftDelay)
+                && backupKeys.contains(DefaultsKey.fanControlCurveOffset)
                 && backupKeys.contains(DefaultsKey.menuBarFanSpeed)
                 && backupKeys.contains(DefaultsKey.fanControlResume)
                 && !backupKeys.contains(DefaultsKey.fanControlRecoveryNeeded)
@@ -1149,7 +1159,7 @@ enum SettingsFeatureTests {
                "an empty or relative XDG_CONFIG_HOME is ignored, as the XDG spec asks")
         suite.expect(configPath([:], true) == "/Users/someone/.config/vorssaint-dev/settings.plist",
                "the Developer build never reads the official app's settings file")
-        let binary = "/Applications/Vorssaint.app/Contents/MacOS/Vorssaint"
+        let binary = "/Applications/Noctier.app/Contents/MacOS/Noctier"
         suite.expect(SettingsBackupSupport.appliesConfigFile(arguments: [binary])
                 && SettingsBackupSupport.appliesConfigFile(arguments: [binary, "-NSDocumentRevisionsDebugMode", "YES"]),
                "a plain launch applies the settings file")

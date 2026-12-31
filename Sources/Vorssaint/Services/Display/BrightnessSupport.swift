@@ -149,6 +149,7 @@ enum BrightnessSupport {
     /// Audio mute and, on some monitors, screen blanking.
     static let audioMuteCode: UInt8 = 0x8D
     private static let audioMuteSupported: UInt16 = 2
+    private static let zeroLatchMuteMaximum: UInt16 = 0xFF
     static let mccsVersionCode: UInt8 = 0xDF
     /// A zero high byte leaves the screen alone on both writes.
     static let audioMutedValue: UInt16 = 1
@@ -198,9 +199,9 @@ enum BrightnessSupport {
         return min(max(level, 0), 1)
     }
 
-    static func steppedKeyboardLightLevel(current: Float, direction: Int) -> Float {
+    static func steppedKeyboardLightLevel(current: Float, direction: Int, fine: Bool = false) -> Float {
         guard current.isFinite else { return 0 }
-        let step = direction < 0 ? -keyboardLightStep : keyboardLightStep
+        let step = (direction < 0 ? -keyboardLightStep : keyboardLightStep) / (fine ? 4 : 1)
         return min(max(current + step, 0), 1)
     }
 
@@ -301,6 +302,41 @@ enum BrightnessSupport {
             guard let serial = key.split(separator: ":").last.flatMap({ UInt32($0) }) else { return false }
             return serial != 0 && serial != UInt32.max && groups[key]?.count == 1
         }
+    }
+
+    /// Keeps rows that were already on the previous list in their old places
+    /// after a rebuild, with new rows following in the order they arrived.
+    /// Rows match first by their primary key (the display number), then by the
+    /// secondary key (the monitor identity) when the primary changed, such as
+    /// after a monitor was switched off and came back under another number.
+    static func preservedRowOrder<Row>(_ rows: [Row],
+                                       following previous: [Row],
+                                       primary: (Row) -> String,
+                                       secondary: (Row) -> String?) -> [Row] {
+        guard !previous.isEmpty else { return rows }
+        var slots = [Row?](repeating: nil, count: previous.count)
+        var used = [Bool](repeating: false, count: previous.count)
+        var added: [Row] = []
+        for row in rows {
+            let primaryKey = primary(row)
+            let secondaryKey = secondary(row)
+            var match: Int?
+            if let index = previous.indices.first(where: { !used[$0] && primary(previous[$0]) == primaryKey }) {
+                match = index
+            } else if let secondaryKey,
+                      let index = previous.indices.first(where: {
+                          !used[$0] && secondary(previous[$0]) == secondaryKey
+                      }) {
+                match = index
+            }
+            if let match {
+                used[match] = true
+                slots[match] = row
+            } else {
+                added.append(row)
+            }
+        }
+        return slots.compactMap { $0 } + added
     }
 
     /// Identifies one physical monitor on one connection path. A monitor may
@@ -746,11 +782,11 @@ enum BrightnessSupport {
         return BrightnessKeyEvent(delta: delta, isKeyDown: state == 10, isRepeat: (raw & 0x1) != 0)
     }
 
-    static func isKeyboardLightPress(subtype: Int, data1: Int) -> Bool {
+    static func isKeyboardLightEvent(subtype: Int, data1: Int) -> Bool {
         guard subtype == 8 else { return false }
         let raw = UInt32(truncatingIfNeeded: data1)
-        // Native illumination up, down and toggle. Key-up is always left alone.
-        return (21...23).contains((raw >> 16) & 0xFFFF) && ((raw >> 8) & 0xFF) == 10
+        let state = (raw >> 8) & 0xff
+        return (21...23).contains((raw >> 16) & 0xFFFF) && (state == 10 || state == 11)
     }
 
     /// Keyboards other than the built-in one do not send brightness as a
@@ -1000,11 +1036,13 @@ enum BrightnessSupport {
     }
 
     /// Whether a monitor whose mute is not the MCCS control still takes the
-    /// unmute when it leaves zero. A Samsung S34C65xT reads 0 unmuted and 1
-    /// muted, and stays silent after reaching zero until it is told to unmute.
-    /// Accept this quirk only for a scalar reply advertising audio mute support.
+    /// unmute when it leaves zero. A Samsung S34C65xT reads 0 with a maximum of
+    /// 255, and stays silent after reaching zero until it is told to unmute.
+    /// Accept this quirk only for a reply advertising audio mute support, or
+    /// that one-byte maximum.
     static func unmutesLeavingZero(muteReply current: UInt16, maximum: UInt16, mccsVersion: UInt16? = nil) -> Bool {
-        !usesScalarMute(mccsVersion: mccsVersion) && current == 0 && maximum == audioMuteSupported
+        !usesScalarMute(mccsVersion: mccsVersion) && current == 0
+            && (maximum == audioMuteSupported || maximum == zeroLatchMuteMaximum)
     }
 
     static func muteDeviceValue(_ muted: Bool) -> UInt16 {
@@ -1079,6 +1117,75 @@ enum BrightnessSupport {
                 return nil
             }
         }
+
+        /// The read that confirms a level written without one. A step of no
+        /// levels reports the monitor and writes nothing, not even a mute.
+        static var verification: Self { .step(levels: [], raises: true) }
+    }
+
+    /// What this app last knew for sure about one monitor's speakers.
+    struct SpeakerBelief: Equatable {
+        let level: SpeakerLevel
+        let muted: Bool?
+        /// The connection the level was seen on.
+        let generation: UInt64
+        /// When the monitor itself last reported it, on the system uptime clock.
+        let readAt: TimeInterval
+        /// Whether `level` is what this app wrote since that reading.
+        let predicted: Bool
+        /// Which transaction on this monitor made the belief. A confirmation owed by
+        /// a write is dropped once a later transaction on the same monitor has
+        /// replaced it, and by nothing that happens to another monitor.
+        var revision: UInt64 = 0
+    }
+
+    /// How long a reading of a monitor's speakers is stepped from without
+    /// asking again. A monitor changed by its own buttons or another source
+    /// stays unnoticed for at most this long.
+    static let speakerTrustWindow: TimeInterval = 3
+
+    /// How long the volume keys stay quiet before a level written without a
+    /// reading is confirmed with one.
+    static let speakerVerifyDelay: TimeInterval = 0.4
+
+    /// The level to write without reading the monitor first, or nil when the
+    /// monitor has to be asked. Only an ordinary level change of speakers that
+    /// were audible, unmuted and read within the trust window qualifies, and
+    /// only when it lands on another audible level: reaching zero, changing
+    /// nothing and every mute decision start from a fresh reading.
+    static func knownLevelTarget(for change: SpeakerChange, belief: SpeakerBelief?, generation: UInt64,
+                                 now: TimeInterval, keySettings: MonitorVolumeKeySettings) -> SpeakerLevel? {
+        guard let belief, belief.generation == generation, belief.muted == false, belief.level.raw > 0,
+              now >= belief.readAt, now - belief.readAt <= speakerTrustWindow else { return nil }
+        let maximum = belief.level.maximum
+        let raw: UInt16
+        switch change {
+        case let .step(levels, _):
+            guard let stepped = steppedSpeakerTarget(from: belief.level.raw, maximum: maximum,
+                                                     levels: levels, keySettings: keySettings) else { return nil }
+            raw = stepped
+        case let .set(.some(volume), nil):
+            guard volume.isFinite else { return nil }
+            raw = deviceValue(for: volume, maximum: maximum)
+        default:
+            return nil
+        }
+        return raw > 0 && raw != belief.level.raw ? SpeakerLevel(raw: raw, maximum: maximum) : nil
+    }
+
+    /// Walks queued key steps from a level, each one bounded by the key
+    /// settings. Nil when a step is not a number.
+    static func steppedSpeakerTarget(from start: UInt16, maximum: UInt16, levels: [(Double) -> Double],
+                                     keySettings: MonitorVolumeKeySettings) -> UInt16? {
+        var target = start
+        for step in levels {
+            let next = step(Double(target) / Double(maximum))
+            guard next.isFinite else { return nil }
+            if let bounded = keySettings.boundedStep(from: target, maximum: maximum, to: next) {
+                target = bounded
+            }
+        }
+        return target
     }
 
     typealias VCPReading = (current: UInt16, maximum: UInt16)
@@ -1087,6 +1194,11 @@ enum BrightnessSupport {
         let raw: UInt16
         let maximum: UInt16
         var volume: Double { Double(raw) / Double(maximum) }
+
+        init(raw: UInt16, maximum: UInt16) {
+            self.raw = raw
+            self.maximum = maximum
+        }
 
         init?(_ reply: VCPReading?) {
             guard let reply, audioReply(current: reply.current, maximum: reply.maximum) != nil else { return nil }
@@ -1106,6 +1218,7 @@ enum BrightnessSupport {
         _ change: SpeakerChange, hasNativeMute: Bool, unmutesLeavingZero: Bool, muteVersion: UInt16?, hasEndpointID: Bool,
         keySettings: MonitorVolumeKeySettings, unmuteCeiling: (UInt16) -> UInt16, canVerifyUnmute: () -> Bool,
         needsUnmute: inout Bool, confirmedZeroUnmute: inout Bool,
+        onIgnoredNativeMute: (() -> Void)? = nil,
         read: (UInt8) -> VCPReading?, write: (UInt8, UInt16) -> UInt16?
     ) -> (level: SpeakerLevel, muted: Bool?, accepted: Bool)? {
         guard let initial = SpeakerLevel(read(audioVolumeCode)) else { return nil }
@@ -1137,18 +1250,13 @@ enum BrightnessSupport {
             if let requestedMute { desiredMute = requestedMute }
         case let .step(levels, raises):
             requestsLevel = true
-            if muted == true && raises { target = 0 }
             let start = target
-            for step in levels {
-                let current = Double(target) / Double(initial.maximum)
-                let next = step(current)
-                guard next.isFinite else { return nil }
-                if let bounded = keySettings.boundedStep(from: target, maximum: initial.maximum, to: next) {
-                    target = bounded
-                }
-            }
+            guard let stepped = steppedSpeakerTarget(from: target, maximum: initial.maximum, levels: levels,
+                                                     keySettings: keySettings) else { return nil }
+            target = stepped
             let mutesAtZero = !raises && initial.raw == 0 && keySettings.minimumPercent == 0 && muted == false
-            guard target != start || mutesAtZero || (needsUnmute && raises && target > 0) else { return (initial, muted, true) }
+            let unmutesAtCeiling = raises && muted == true && target > 0 && target <= keySettings.ceiling(for: initial.maximum)
+            guard target != start || mutesAtZero || unmutesAtCeiling || (needsUnmute && raises && target > 0) else { return (initial, muted, true) }
             desiredMute = monitorMuteChange(from: initial.volume, muted: muted,
                                             to: Double(target) / Double(initial.maximum), raises: raises)
         case .toggleMute:
@@ -1227,7 +1335,14 @@ enum BrightnessSupport {
             // Some firmware restores its own stored level on unmute. A level
             // change must still be present after that last command.
             let final = SpeakerLevel(read(audioVolumeCode))
-            guard readMute(afterUnmute: true) == false, let final, !requestsLevel || final == confirmed,
+            let afterMute = readMute(afterUnmute: true)
+            if afterMute == true, muted == true, requestsLevel, let onIgnoredNativeMute, let final,
+               final == confirmed,
+               final.fitsUnmuteCeiling(unmuteCeiling(final.maximum)) {
+                onIgnoredNativeMute()
+                return (final, nil, true)
+            }
+            guard afterMute == false, let final, !requestsLevel || final == confirmed,
                   final.fitsUnmuteCeiling(unmuteCeiling(final.maximum)) else {
                 if muted == true || initial.raw == 0 { recoverAfterUnmute() }
                 return nil

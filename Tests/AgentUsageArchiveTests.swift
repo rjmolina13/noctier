@@ -285,9 +285,9 @@ enum AgentUsageArchiveTests {
         // may parse differently.
         let release: [String: Any] = ["CFBundleShortVersionString": "3.5", "CFBundleVersion": "120"]
         var developer = release
-        developer["VorssaintBuildCommit"] = "abc1234 · 2026-10-01 09:00"
+        developer["NoctierBuildCommit"] = "abc1234 · 2026-10-01 09:00"
         var rebuilt = release
-        rebuilt["VorssaintBuildCommit"] = "abc1234-dirty · 2026-10-01 09:05"
+        rebuilt["NoctierBuildCommit"] = "abc1234-dirty · 2026-10-01 09:05"
         suite.expect(AgentUsageArchive.build(info: release) == "3.5-120"
                         && AgentUsageArchive.build(info: developer) != AgentUsageArchive.build(info: release)
                         && AgentUsageArchive.build(info: developer) != AgentUsageArchive.build(info: rebuilt),
@@ -331,7 +331,8 @@ enum AgentUsageArchiveTests {
             ("AgentUsageArchive.Contents", labels(contents), ["providers", "store", "cursors"]),
             ("AgentUsageStore", labels(first),
              ["records", "billables", "sources", "index", "cursorCopies", "cursorUsageRevisions", "cursorUsageGeneration",
-              "summary", "limits", "codexPlan", "codexPlanObserved", "turns", "waiting", "registered", "settled", "replies", "reportsTransitions"]),
+              "summary", "limits", "codexPlan", "codexPlanObserved", "turns", "waiting", "registered", "settled",
+              "deferredSettled", "replies", "reportsTransitions"]),
             ("AgentUsageStore.Saved", labels(sample),
              ["records", "limits", "codexPlan", "codexPlanObserved", "turns", "waiting"]),
             ("AgentUsageStore.Saved.Record", labels(sampleRecord), ["key", "record", "billable", "sources"]),
@@ -358,7 +359,10 @@ enum AgentUsageArchiveTests {
               "copilotTurnID", "copilotFinalResponse", "cursorPromptCount", "cursorPromptTimestamp", "cursorLastActivity",
               "cursorUnmeteredMinutes", "cursorUnmeteredModelMinutes", "cursorUndatedResponseThrough",
               "cursorUnmeteredResponses", "cursorEarliestUnmeteredResponse",
-              "parentSession", "openCodeSessions", "runningCommands"])
+              "parentSession", "openCodeSessions", "runningCommands",
+              "antigravitySubagent", "antigravityRoot", "antigravityNamedWorkspace",
+              "antigravityFinalDate", "antigravityModelDate", "antigravitySeenSteps",
+              "geminiTurnOpen"])
         ]
         for layout in layouts {
             suite.expect(layout.stored == layout.written,
@@ -446,7 +450,7 @@ enum AgentUsageArchiveSettleTests {
     }
 
     class Fixture {
-        let queue = DispatchQueue(label: "com.vorssaint.agent-usage.settle-test")
+        let queue = DispatchQueue(label: "com.noctier.agent-usage.settle-test")
         var saved = 0
         func saveProgress() { saved += 1 }
     }

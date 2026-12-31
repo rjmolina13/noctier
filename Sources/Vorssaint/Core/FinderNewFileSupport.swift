@@ -260,9 +260,9 @@ struct FinderNewFileRequest: Codable, Equatable {
 
     static var scheme: String {
         #if VORSSAINT_DEVELOPMENT
-        return "vorssaint-dev-new-file"
+        return "noctier-dev-new-file"
         #else
-        return "vorssaint-new-file"
+        return "noctier-new-file"
         #endif
     }
 
@@ -327,9 +327,9 @@ enum FinderNewFileExtensionElection {
 enum FinderNewFileExchange {
     private static var menuDomain: CFString {
         #if VORSSAINT_DEVELOPMENT
-        return "com.vorssaint.utils.dev.finder-new-file-menu" as CFString
+        return "com.noctier.app.dev.finder-new-file-menu" as CFString
         #else
-        return "com.vorssaint.utils.finder-new-file-menu" as CFString
+        return "com.noctier.app.finder-new-file-menu" as CFString
         #endif
     }
 

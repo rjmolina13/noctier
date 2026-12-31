@@ -9,7 +9,7 @@ struct NotchFilesView: View {
     @ObservedObject var service: NotchService
     @ObservedObject private var shelf = ShelfService.shared
     @ObservedObject private var l10n = L10n.shared
-    @State private var shareAnchor = ShelfSharePickerAnchor.Anchor()
+    @State private var shareAnchor = ShelfSharePickerAnchor.Anchor(origin: .island)
     @ObservedObject private var features = FeatureRuntime.shared
     @ObservedObject private var archives = NotchFileToolsService.shared
     @ObservedObject private var media = NotchFileToolsService.shared.media
@@ -42,7 +42,7 @@ struct NotchFilesView: View {
         VStack(spacing: NotchLayout.rowSpacing) {
             if choosesDropDestination {
                 HStack(spacing: NotchFileToolsSupport.dropSpacing) {
-                    dropDestination(FeatureStrings.notch(l10n.language).files, symbol: "tray.and.arrow.down",
+                    dropDestination(l10n.s.shelfName, symbol: "tray.and.arrow.down",
                                     selected: !service.targetsMediaDrop)
                     dropDestination(text.optimizeMedia, symbol: "wand.and.stars", selected: service.targetsMediaDrop,
                                     available: archives.canAcceptMediaDrop)
@@ -69,7 +69,8 @@ struct NotchFilesView: View {
                                pinnedIDs: shelf.pinnedIDs,
                                revealID: shelf.revealTargetID,
                                revealSerial: shelf.addSerial,
-                               sideways: true)
+                               sideways: true,
+                               shareOrigin: .island)
                     .frame(maxHeight: .infinity)
             }
             if showsArchiveStatus {

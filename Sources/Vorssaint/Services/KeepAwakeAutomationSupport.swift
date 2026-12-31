@@ -7,6 +7,7 @@ enum KeepAwakeAutomationCondition: String, CaseIterable, Hashable {
     case externalDisplay
     case power
     case runningApps
+    case aiAgentsRunning
 }
 
 enum KeepAwakeAutomationAction: Equatable {
@@ -85,7 +86,9 @@ enum KeepAwakeAutomationSupport {
                                    powerEnabled: Bool,
                                    connectedToPower: Bool,
                                    runningAppsEnabled: Bool,
-                                   selectedAppsRunning: Bool) -> Set<KeepAwakeAutomationCondition> {
+                                   selectedAppsRunning: Bool,
+                                   aiAgentsRunningEnabled: Bool = false,
+                                   aiAgentsRunning: Bool = false) -> Set<KeepAwakeAutomationCondition> {
         var matches = Set<KeepAwakeAutomationCondition>()
         if externalDisplayEnabled, externalDisplayConnected {
             matches.insert(.externalDisplay)
@@ -95,6 +98,9 @@ enum KeepAwakeAutomationSupport {
         }
         if runningAppsEnabled, selectedAppsRunning {
             matches.insert(.runningApps)
+        }
+        if aiAgentsRunningEnabled, aiAgentsRunning {
+            matches.insert(.aiAgentsRunning)
         }
         return matches
     }
@@ -111,12 +117,34 @@ enum KeepAwakeAutomationSupport {
     static func enabledConditions(externalDisplayEnabled: Bool,
                                   powerEnabled: Bool,
                                   runningAppsEnabled: Bool,
-                                  hasSelectedApps: Bool = true) -> Set<KeepAwakeAutomationCondition> {
+                                  hasSelectedApps: Bool = true,
+                                  aiAgentsRunningEnabled: Bool = false) -> Set<KeepAwakeAutomationCondition> {
         var enabled = Set<KeepAwakeAutomationCondition>()
         if externalDisplayEnabled { enabled.insert(.externalDisplay) }
         if powerEnabled { enabled.insert(.power) }
         if runningAppsEnabled, hasSelectedApps { enabled.insert(.runningApps) }
+        if aiAgentsRunningEnabled { enabled.insert(.aiAgentsRunning) }
         return enabled
+    }
+
+    /// Whether Keep Awake should hold the Mac awake while live AI agents
+    /// are actively running (#3001).
+    static func shouldHoldForActiveAgents(waitForAgentsEnabled: Bool, liveAgentCount: Int) -> Bool {
+        waitForAgentsEnabled && liveAgentCount > 0
+    }
+
+    /// Human-readable status line while Keep Awake waits for running AI
+    /// agents to finish (#3001). Returns nil when waiting is not active.
+    static func waitingStatusText(waitForAgentsEnabled: Bool = true,
+                                  liveAgentCount: Int,
+                                  singular: String = "Waiting for 1 AI agent to finish",
+                                  pluralFormat: String = "Waiting for %d AI agents to finish") -> String? {
+        guard shouldHoldForActiveAgents(waitForAgentsEnabled: waitForAgentsEnabled,
+                                        liveAgentCount: liveAgentCount) else {
+            return nil
+        }
+        if liveAgentCount == 1 { return singular }
+        return String(format: pluralFormat, liveAgentCount)
     }
 
     /// Whether the automation should hold a session open. Any (the default,

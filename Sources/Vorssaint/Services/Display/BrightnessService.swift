@@ -61,7 +61,7 @@ struct BrightnessDisplay: Identifiable, Equatable {
 /// Turning display control off removes its screen observer and brightness routes.
 /// An accepted speaker unmute finishes verification on its original connection.
 /// Pending restores keep wake and lid observation until they succeed.
-/// Keyboard light state is read when Quick toggles opens or one of
+/// Keyboard light state is read while Quick toggles shows it or when one of
 /// its global shortcuts is pressed.
 /// While display control is on, the service observes screen changes, unlock
 /// and sleep/wake events, with no standing timers. Everything else
@@ -220,7 +220,7 @@ final class BrightnessService: ObservableObject {
     private var swallowedKeyCodes = Set<Int>()
     /// Serializes every I2C transaction and rebuild; DDC displays drop
     /// commands that interleave.
-    private let workQueue = DispatchQueue(label: "com.vorssaint.utils.brightness", qos: .userInitiated)
+    private let workQueue = DispatchQueue(label: "com.noctier.app.brightness", qos: .userInitiated)
     private let stateLock = NSLock()
     private var routes: [CGDirectDisplayID: Route] = [:]
     private struct PendingWrite {
@@ -244,9 +244,22 @@ final class BrightnessService: ObservableObject {
     /// fingerprint and I/O location. A new registry endpoint on the same port
     /// must prove its own zero readback.
     private var confirmedZeroUnmutes: [String: (entryID: UInt64, chip: UInt32)] = [:]
+    /// Connections whose MCCS mute control reports muted after an accepted
+    /// unmute while the volume itself verified. Such firmware exposes a
+    /// read-only (or stuck) 0x8D, so the speakers are driven by volume alone.
+    private var ignoredNativeMutes: [String: (entryID: UInt64, chip: UInt32)] = [:]
+    /// Connections whose 0x8D has been observed unmuted. A later failed unmute
+    /// on such a connection is a real failure, never a read-only 0x8D.
+    private var observedNativeUnmutes: [String: (entryID: UInt64, chip: UInt32)] = [:]
     /// The level and unmute are separate DDC writes. A newer slider request
     /// inherits the unfinished unmute only on this physical connection.
     private var pendingSpeakerUnmutes: [String: UInt64] = [:]
+    /// The level each monitor's speakers were last known to have, so the next
+    /// key does not have to read it first. Under stateLock.
+    private var speakerBeliefs: [String: BrightnessSupport.SpeakerBelief] = [:]
+    /// Under stateLock. Counts the beliefs made, so each one can tell whether a
+    /// later transaction on its monitor has taken its place.
+    private var speakerBeliefRevision: UInt64 = 0
     private struct PendingAudio {
         let target: BrightnessSupport.SpeakerTarget
         let change: BrightnessSupport.SpeakerChange
@@ -290,7 +303,7 @@ final class BrightnessService: ObservableObject {
     /// Uptime of the last rescan a volume key started. Main thread only.
     private var lastVolumeKeyRescan: TimeInterval?
     /// The key tap uses the observer's snapshot. Its HAL checks run off the main loop.
-    private let audioOutputQueue = DispatchQueue(label: "com.vorssaint.utils.display-audio")
+    private let audioOutputQueue = DispatchQueue(label: "com.noctier.app.display-audio")
     private var audioOutputGeneration = 0
     private var selectedAudioOutput: (id: AudioObjectID, monitorName: String?, uid: String?)?
     private var audioOutputListener: AudioObjectPropertyListenerBlock?
@@ -364,6 +377,21 @@ final class BrightnessService: ObservableObject {
         "\(CGDisplayVendorNumber(id)):\(CGDisplayModelNumber(id)):\(CGDisplaySerialNumber(id))"
     }
 
+    /// Keeps rows that were already on the previous list in their old places
+    /// after a rebuild, with new rows following in the order discovery found
+    /// them. A display switched off and back on therefore stays where it was
+    /// instead of moving to the end of the list.
+    private static func orderedDisplayRows(_ rows: [BrightnessDisplay],
+                                           following previous: [BrightnessDisplay],
+                                           knownFingerprints: [CGDirectDisplayID: String]) -> [BrightnessDisplay] {
+        BrightnessSupport.preservedRowOrder(
+            rows, following: previous,
+            primary: { "id:\($0.id)" },
+            secondary: { row in
+                (row.restorationFingerprint ?? knownFingerprints[row.id]).map { "fp:\($0)" }
+            })
+    }
+
     /// Nil when CoreGraphics names no monitor: zeroes for a connection with
     /// nothing identified on it, all ones for a number no display uses, and
     /// the unknown vendor ('unkn') for a monitor IOKit could not identify.
@@ -399,7 +427,7 @@ final class BrightnessService: ObservableObject {
         keyThreadLock.withLock { inputTapsSuspended }
     }
     @Published private(set) var keyboardLightLevel: Float?
-    private var keyboardNoticeWork: DispatchWorkItem?
+    private var swallowedKeyboardLightKeys = Set<Int>()
     /// A drag folds into one write of its newest value, like the display
     /// sliders. Non-nil means a write is already scheduled.
     private var keyboardLevelWork: DispatchWorkItem?
@@ -514,19 +542,17 @@ final class BrightnessService: ObservableObject {
         }
     }
 
-    /// Reads this Mac's keyboard light when a surface that shows it opens.
+    /// Refreshes the level and switch from the same hardware reading.
     func refreshKeyboardLight() {
         // A read landing mid-drag would show the level the keyboard is still
         // catching up to, so the slider keeps its own value until the write lands.
         guard keyboardLevelWork == nil else { return }
-        guard let level = keyboardLightBridge?.brightness(), level >= 0, level <= 1 else {
-            keyboardLightLevel = nil
-            keyboardLightEnabled = nil
-            return
-        }
-        keyboardLightLevel = level
-        if level > 0 { lastKeyboardLightLevel = level }
-        keyboardLightEnabled = level > 0
+        let reading = keyboardLightBridge?.brightness()
+        let level = reading.flatMap { (0...1).contains($0) ? $0 : nil }
+        let enabled = level.map { $0 > 0 }
+        if keyboardLightLevel != level { keyboardLightLevel = level }
+        if keyboardLightEnabled != enabled { keyboardLightEnabled = enabled }
+        if keyboardDragStart == nil, let level, level > 0 { lastKeyboardLightLevel = level }
     }
 
     func stepKeyboardLight(direction: Int) {
@@ -555,20 +581,46 @@ final class BrightnessService: ObservableObject {
         NotchService.shared.showKeyboardLight(Double(level))
     }
 
-    /// Observe native keys without consuming them. A bounded, coalesced read
-    /// follows the system's own adjustment and never predicts a percentage.
-    private func scheduleKeyboardLightNotice() {
-        guard keyboardNoticeWork == nil, NotchSupport.routes(.keyboardLight),
-              SessionActivity.shared.isActive, keyboardLightBridge != nil else { return }
-        let work = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            self.keyboardNoticeWork = nil
-            guard NotchSupport.routes(.keyboardLight), SessionActivity.shared.isActive else { return }
-            self.refreshKeyboardLight()
-            if let level = self.keyboardLightLevel { self.showKeyboardLightNotice(level) }
+    /// Replace the native adjustment only while the island can show feedback.
+    private func handleKeyboardLightKey(_ event: NSEvent) -> Bool {
+        guard BrightnessSupport.isKeyboardLightEvent(subtype: Int(event.subtype.rawValue),
+                                                     data1: event.data1) else { return false }
+        let code = (event.data1 >> 16) & 0xffff
+        let state = (event.data1 >> 8) & 0xff
+        if state == 11 { return swallowedKeyboardLightKeys.remove(code) != nil }
+        let isRepeat = event.data1 & 1 != 0
+        if !isRepeat { swallowedKeyboardLightKeys.remove(code) }
+        let ownsPress = swallowedKeyboardLightKeys.contains(code)
+        // A held key keeps its original owner through visibility and modifier changes.
+        guard !isRepeat || ownsPress else { return false }
+        let modifiers = event.modifierFlags
+        guard NotchSupport.routes(.keyboardLight), SessionActivity.shared.isActive,
+              NotchService.shared.acceptsSystemFeedback,
+              ownsPress || NotchService.shared.showsSystemFeedback,
+              modifiers.intersection([.command, .control]).isEmpty,
+              !modifiers.contains(.option) || modifiers.contains(.shift),
+              let keyboardLightBridge,
+              let current = keyboardLightLevel(using: keyboardLightBridge) else { return ownsPress }
+        if code == 23, isRepeat { return true }
+        finishKeyboardLightDrag()
+        let target: Float
+        if code == 23 {
+            target = current > 0 ? 0 : BrightnessSupport.keyboardLightOnLevel(lastNonzero: lastKeyboardLightLevel)
+        } else {
+            target = BrightnessSupport.steppedKeyboardLightLevel(
+                current: current, direction: code == 21 ? 1 : -1, fine: modifiers.contains(.option))
         }
-        keyboardNoticeWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: work)
+        guard keyboardLightBridge.setBrightness(target) else {
+            refreshKeyboardLight()
+            return ownsPress
+        }
+        swallowedKeyboardLightKeys.insert(code)
+        if current > 0 { lastKeyboardLightLevel = current }
+        if target > 0 { lastKeyboardLightLevel = target }
+        keyboardLightLevel = target
+        keyboardLightEnabled = target > 0
+        showKeyboardLightNotice(target)
+        return true
     }
 
     /// Read at the press, not from the last value this app wrote. Control
@@ -699,7 +751,6 @@ final class BrightnessService: ObservableObject {
         // Keep the reset guard intact while preferences or feature state
         // changes during the asynchronous permission teardown. The reset
         // owner releases it explicitly through resumeInputTaps().
-        keyboardNoticeWork?.cancel(); keyboardNoticeWork = nil
         keyboardLevelWork?.cancel(); keyboardLevelWork = nil
         keyboardDragStart = nil
         removeKeyTap()
@@ -724,6 +775,7 @@ final class BrightnessService: ObservableObject {
         routes = [:]
         pendingLevels = [:]
         speakerLevelRevisions.removeAll()
+        speakerBeliefs.removeAll()
         scannedAudio = false
         audioScanQueued = nil
         writeSequence = 0
@@ -739,6 +791,8 @@ final class BrightnessService: ObservableObject {
         workQueue.async { [weak self] in
             self?.pendingSpeakerUnmutes = [:]
             self?.confirmedZeroUnmutes = [:]
+            self?.ignoredNativeMutes = [:]
+            self?.observedNativeUnmutes = [:]
         }
         ddcPendingSteps = [:]
         pendingDisplayIDs = []
@@ -1450,9 +1504,6 @@ final class BrightnessService: ObservableObject {
             islandShowsNotices: NotchService.shared.acceptsSystemFeedback
                 && !NotchSupport.hidesNoticesUntilHover(in: defaults)) && brightnessOSDSupported
         let wantsKeyboardLight = NotchSupport.routes(.keyboardLight) && keyboardLightBridge != nil
-        if !wantsKeyboardLight || !SessionActivity.shared.isActive {
-            keyboardNoticeWork?.cancel(); keyboardNoticeWork = nil
-        }
         let keyStep = self.keyStep
         let wantsFinerSteps = keyStep != .standard
         let wanted = SessionActivitySupport.tapShouldRun(
@@ -1501,7 +1552,7 @@ final class BrightnessService: ObservableObject {
             let service = Unmanaged<BrightnessService>.fromOpaque(userInfo).takeUnretainedValue()
             return service.handleKeyEvent(type: type, event: event)
         }
-        guard let tap = MainHandledTap.create(tap: .cgSessionEventTap,
+        guard let tap = MainHandledTap.create(tap: NotchSupport.systemIndicatorEventTapLocation,
                                               place: .headInsertEventTap,
                                               options: .defaultTap,
                                               eventsOfInterest: CGEventMask(1 << systemDefined.rawValue),
@@ -1523,6 +1574,7 @@ final class BrightnessService: ObservableObject {
         keyTap = nil
         keyOwnership = BrightnessSupport.BrightnessKeyOwnership()
         swallowedMediaKeys.removeAll()
+        swallowedKeyboardLightKeys.removeAll()
     }
 
     // MARK: - Brightness keys on other keyboards
@@ -1927,14 +1979,7 @@ final class BrightnessService: ObservableObject {
         }
         guard type.rawValue == CleaningSystemKeyEvent.systemDefinedEventTypeRawValue,
               let nsEvent = NSEvent(cgEvent: event) else { return Unmanaged.passUnretained(event) }
-        if BrightnessSupport.isKeyboardLightPress(subtype: Int(nsEvent.subtype.rawValue), data1: nsEvent.data1) {
-            let modifiers = nsEvent.modifierFlags
-            if modifiers.intersection([.command, .control]).isEmpty,
-               !modifiers.contains(.option) || modifiers.contains(.shift) {
-                scheduleKeyboardLightNotice()
-            }
-            return Unmanaged.passUnretained(event)
-        }
+        if handleKeyboardLightKey(nsEvent) { return nil }
         // The quarter steps this app sends on below belong to the system.
         guard event.getIntegerValueField(.eventSourceUserData) != BrightnessSupport.systemQuarterStepMarker else {
             return Unmanaged.passUnretained(event)
@@ -2361,6 +2406,8 @@ final class BrightnessService: ObservableObject {
     private func rebuild(generation: Int, previousDisplays: [BrightnessDisplay],
                          screenNames: [CGDirectDisplayID: String]) {
         confirmedZeroUnmutes = confirmedZeroUnmutes.filter { Self.speakerEndpointIsConnected($0.value.entryID) }
+        ignoredNativeMutes = ignoredNativeMutes.filter { Self.speakerEndpointIsConnected($0.value.entryID) }
+        observedNativeUnmutes = observedNativeUnmutes.filter { Self.speakerEndpointIsConnected($0.value.entryID) }
         var ids = [CGDirectDisplayID](repeating: 0, count: 16)
         var count: UInt32 = 0
         guard CGGetOnlineDisplayList(16, &ids, &count) == .success else {
@@ -2393,6 +2440,7 @@ final class BrightnessService: ObservableObject {
         var externalNames: [(id: UInt32, name: String)] = []
         var virtualIDs = Set<CGDirectDisplayID>()
         var systemResponses: [CGDirectDisplayID: Bool] = [:]
+        let previousByID = Dictionary(uniqueKeysWithValues: previousDisplays.map { ($0.id, $0) })
 
         for id in onlineIDs {
             guard let fingerprint = identities[id] else { continue }
@@ -2420,11 +2468,18 @@ final class BrightnessService: ObservableObject {
             let isActive = activeTopology.contains(id)
 
             if !isActive {
-                let level = memory.level(for: id, fingerprint: fingerprint) ?? 1.0
-                built.append(BrightnessDisplay(id: id, name: name, isBuiltIn: isBuiltIn,
-                                               method: nil, isActive: false,
-                                               brightness: level, readable: false,
-                                               restorationFingerprint: isBuiltIn ? nil : fingerprint))
+                let previous = previousByID[id]
+                let level = previous?.brightness
+                    ?? memory.level(for: id, fingerprint: fingerprint) ?? 1.0
+                var inactive = BrightnessDisplay(id: id, name: name, isBuiltIn: isBuiltIn,
+                                                 method: nil, isActive: false,
+                                                 brightness: level, readable: false,
+                                                 restorationFingerprint: isBuiltIn ? nil : fingerprint)
+                // Keep the row's controls (the speaker slider in particular)
+                // on screen while the display is off, so switching it off
+                // never changes the height or the layout of the row.
+                inactive.audio = previous?.audio
+                built.append(inactive)
                 continue
             }
 
@@ -2466,6 +2521,7 @@ final class BrightnessService: ObservableObject {
             onlineDisplayIDs: seenTopology, activeDisplayIDs: activeTopology,
             virtualDisplayIDs: virtualIDs)
 
+        var knownForOrder: [CGDirectDisplayID: String] = [:]
         stateLock.lock()
         let disabledSnapshots = managedDisabledDisplays
         let topologyChanged = seenTopology != knownTopology
@@ -2486,6 +2542,7 @@ final class BrightnessService: ObservableObject {
             recordDiscoveredTopology(online: seenTopology, active: activeTopology,
                                      mirrorSources: topology.mirrorSources,
                                      fingerprints: fingerprints)
+            knownForOrder = knownDisplayFingerprints
         }
         stateLock.unlock()
 
@@ -2524,8 +2581,7 @@ final class BrightnessService: ObservableObject {
             fingerprints, offline: offline.compactMapValues(\.restorationFingerprint))
 
         if canPublishDiscovery {
-            let previousByID = Dictionary(uniqueKeysWithValues: previousDisplays.map { ($0.id, $0) })
-            let discovered = built.map { display -> BrightnessDisplay in
+            let discovered = Self.orderedDisplayRows(built.map { display -> BrightnessDisplay in
                 guard display.isActive, continuing.contains(display.id),
                       let previous = previousByID[display.id], previous.isActive else {
                     var pending = display
@@ -2538,8 +2594,9 @@ final class BrightnessService: ObservableObject {
                                          brightness: previous.brightness,
                                          readable: previous.readable,
                                          canChooseDimming: previous.canChooseDimming,
-                                         brightnessTarget: previous.brightnessTarget)
-            }
+                                         brightnessTarget: previous.brightnessTarget,
+                                         audio: previous.audio)
+            }, following: previousDisplays, knownFingerprints: knownForOrder)
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.running, generation == self.rebuildGeneration else { return }
                 self.publishDisplayNames(discovered, keys: nameKeys)
@@ -2858,11 +2915,14 @@ final class BrightnessService: ObservableObject {
             let connectedPaths = Set(newAudioRoutes.values.map(\.path))
             speakerLevelRevisions = speakerLevelRevisions.filter { connectedPaths.contains($0.key) }
             pendingSpeakerUnmutes = pendingSpeakerUnmutes.filter { connectedPaths.contains($0.key) }
+            speakerBeliefs = speakerBeliefs.filter { connectedPaths.contains($0.key) }
             scannedAudio = probesAudio
             audioScanQueued = nil
             recordDiscoveredTopology(online: seenTopology, active: activeTopology,
                                      mirrorSources: topology.mirrorSources,
                                      fingerprints: fingerprints)
+            resolved = Self.orderedDisplayRows(resolved, following: previousDisplays,
+                                               knownFingerprints: knownDisplayFingerprints)
             rebuildingTopology = nil
         }
         stateLock.unlock()
@@ -3417,6 +3477,10 @@ final class BrightnessService: ObservableObject {
                   let index = displays.firstIndex(where: { $0.id == id && $0.audio == audio }) else { return }
             displays[index].audio = .init(target: target, volume: volume, muted: audio.muted,
                                           canToggleMute: audio.canToggleMute)
+            stateLock.withLock {
+                speakerBeliefRevision &+= 1
+                speakerBeliefs[target.path] = nil
+            }
         }
         workQueue.async {
             func current() -> Bool {
@@ -3438,7 +3502,10 @@ final class BrightnessService: ObservableObject {
                 guard self.pendingSpeakerUnmutes[target.path] == nil,
                       let first = BrightnessSupport.SpeakerLevel(read(BrightnessSupport.audioVolumeCode)),
                       first.raw > 0, first.volume != audio.volume else { return nil }
-                if route.hasNativeMute {
+                let hasNativeMute = route.hasNativeMute
+                    && !self.ignoresNativeMute(path: target.path, registryEntryID: route.registryEntryID,
+                                               chip: route.chipAddress)
+                if hasNativeMute {
                     guard let mute = read(BrightnessSupport.audioMuteCode),
                           BrightnessSupport.muteReply(current: mute.current, maximum: mute.maximum,
                                                       mccsVersion: route.muteVersion) == false else { return nil }
@@ -3555,6 +3622,7 @@ final class BrightnessService: ObservableObject {
         lastSpeakerRead.removeAll()
         audioRoutes.removeAll()
         speakerSliderIntents.removeAll()
+        speakerBeliefs.removeAll()
     }
 
     private func suspendSpeakerRoutes() {
@@ -3587,10 +3655,35 @@ final class BrightnessService: ObservableObject {
                                             confirmation: confirmation)
                 }
                 pending.completion(current && result?.accepted == true)
+                if current, result != nil { self.scheduleSpeakerVerification(for: pending.target) }
                 self.audioWriteInFlight = false
                 self.drainPendingAudio()
             }
         }
+    }
+
+    /// A level written without a reading is owed one read, which publishes what
+    /// the monitor really took. It is owed per monitor: it waits for the keys on
+    /// that monitor to go quiet, and nothing that happens to another one cancels it.
+    private func scheduleSpeakerVerification(for target: BrightnessSupport.SpeakerTarget) {
+        guard let belief = stateLock.withLock({ speakerBeliefs[target.path] }), belief.predicted else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + BrightnessSupport.speakerVerifyDelay) { [weak self] in
+            self?.verifySpeakers(target, owedBy: belief.revision)
+        }
+    }
+
+    /// Main thread. The revision names the unconfirmed level this read was owed
+    /// to: a later transaction on the same monitor, which reads it or writes it
+    /// again, takes the confirmation's place. Anything else holding the bus does
+    /// not: the confirmation joins the queue and goes out once it is free.
+    private func verifySpeakers(_ target: BrightnessSupport.SpeakerTarget, owedBy revision: UInt64) {
+        guard stateLock.withLock({ speakerBeliefs[target.path]?.revision }) == revision else { return }
+        let panel = BrightnessSupport.SpeakerTarget(displayID: target.displayID, path: target.path,
+                                                   connectionGeneration: target.connectionGeneration)
+        guard acceptsSpeakerTarget(panel, requiresKeys: false) else { return }
+        pendingAudio.append(PendingAudio(target: panel, change: .verification, requiresKeys: false,
+                                         levelRevision: nil, sliderFeedback: nil, completion: { _ in }))
+        drainPendingAudio()
     }
 
     private func isCurrentSpeakerChange(_ pending: PendingAudio) -> Bool {
@@ -3615,6 +3708,12 @@ final class BrightnessService: ObservableObject {
         var sentUnmute = false
         let knownZeroUnmute = confirmsZeroUnmute(path: target.path, registryEntryID: route.registryEntryID,
                                                  chip: route.chipAddress)
+        let knownIgnoredMute = ignoresNativeMute(path: target.path, registryEntryID: route.registryEntryID,
+                                                 chip: route.chipAddress)
+        let knownWorkingMute = observesNativeUnmute(path: target.path, registryEntryID: route.registryEntryID,
+                                                    chip: route.chipAddress)
+        let hasNativeMute = route.hasNativeMute && !knownIgnoredMute
+        var nativeMuteIgnored = false
         func endpointIsConnected() -> Bool { Self.speakerEndpointIsConnected(route.registryEntryID) }
         func originalMonitorIsConnected() -> Bool {
             let identifiedScalar = BrightnessSupport.usesScalarMute(mccsVersion: route.muteVersion)
@@ -3647,17 +3746,46 @@ final class BrightnessService: ObservableObject {
         var needsUnmute = pendingSpeakerUnmutes[target.path] == target.connectionGeneration
         var confirmedZeroUnmute = knownZeroUnmute
         let keySettings = pending.requiresKeys ? monitorVolumeKeySettings : MonitorVolumeKeySettings()
+        let generation = target.connectionGeneration
+        let panel = BrightnessSupport.SpeakerTarget(displayID: id, path: target.path, connectionGeneration: generation)
+        // Every exchange with a monitor's speakers is slow, so a level seen
+        // moments ago is stepped from as it stands: one write, no read before
+        // it and none after it. The read that confirms it follows once the keys
+        // go quiet, and a refused write leaves nothing to step from. A slider
+        // write keeps the full transaction, whose readback is what confirms it
+        // for the feedback, as does a monitor still owed an unmute.
+        if pending.sliderFeedback == nil, !needsUnmute, let belief = stateLock.withLock({ speakerBeliefs[target.path] }),
+           let known = BrightnessSupport.knownLevelTarget(
+               for: pending.change, belief: belief, generation: generation,
+               now: ProcessInfo.processInfo.systemUptime, keySettings: keySettings) {
+            let packet = BrightnessSupport.writePacket(code: BrightnessSupport.audioVolumeCode, value: known.raw)
+            let written = ddcSend(to: id, service: route.service, chip: route.chipAddress, packet: packet) {
+                current() && (!pending.requiresKeys || self.monitorVolumeKeySettings == keySettings)
+            }
+            stateLock.withLock {
+                speakerBeliefRevision &+= 1
+                speakerBeliefs[target.path] = written
+                    ? BrightnessSupport.SpeakerBelief(level: known, muted: false, generation: generation,
+                                                      readAt: belief.readAt, predicted: true,
+                                                      revision: speakerBeliefRevision)
+                    : nil
+            }
+            guard written, current() else { return nil }
+            return (BrightnessDisplay.Audio(target: panel, volume: known.volume, muted: false,
+                                            canToggleMute: endpointIsConnected()), true, nil)
+        }
         func unmuteCeiling(_ maximum: UInt16) -> UInt16 {
             let original = keySettings.ceiling(for: maximum)
             guard pending.requiresKeys else { return original }
             return min(original, monitorVolumeKeySettings.ceiling(for: maximum))
         }
-        let result = BrightnessSupport.applySpeakerChange(pending.change, hasNativeMute: route.hasNativeMute,
+        let result = BrightnessSupport.applySpeakerChange(pending.change, hasNativeMute: hasNativeMute,
             unmutesLeavingZero: route.unmutesLeavingZero, muteVersion: route.muteVersion,
             hasEndpointID: (route.registryEntryID ?? 0) != 0,
             keySettings: keySettings, unmuteCeiling: unmuteCeiling,
             canVerifyUnmute: endpointIsConnected, needsUnmute: &needsUnmute,
-            confirmedZeroUnmute: &confirmedZeroUnmute, read: { code in
+            confirmedZeroUnmute: &confirmedZeroUnmute,
+            onIgnoredNativeMute: knownWorkingMute ? nil : { nativeMuteIgnored = true }, read: { code in
                 guard sentUnmute || current() else { return nil }
                 let reply = self.ddcProbe(code, for: id, service: route.service, chip: route.chipAddress,
                                           whileCurrent: originalMonitorIsConnected)
@@ -3668,7 +3796,7 @@ final class BrightnessService: ObservableObject {
                 let unmutes = code == BrightnessSupport.audioMuteCode && value == BrightnessSupport.audioUnmutedValue
                 let mutes = code == BrightnessSupport.audioMuteCode && value == BrightnessSupport.audioMutedValue
                 let canLatchAtZero = code == BrightnessSupport.audioVolumeCode && value == 0
-                    && (route.hasNativeMute || route.unmutesLeavingZero)
+                    && (hasNativeMute || route.unmutesLeavingZero)
                 let recoversVolume = sentUnmute && code == BrightnessSupport.audioVolumeCode
                 var sentValue = value
                 func packetAtSend() -> [UInt8]? {
@@ -3706,15 +3834,29 @@ final class BrightnessService: ObservableObject {
         if !knownZeroUnmute, confirmedZeroUnmute, let entryID = route.registryEntryID, entryID != 0 {
             confirmedZeroUnmutes[target.path] = (entryID, route.chipAddress)
         }
+        if !knownIgnoredMute, nativeMuteIgnored, let entryID = route.registryEntryID, entryID != 0 {
+            ignoredNativeMutes[target.path] = (entryID, route.chipAddress)
+            rememberPath(target.path, key: DefaultsKey.displayAudioIgnoredMutePaths, remembered: true)
+        }
+        if hasNativeMute, !nativeMuteIgnored, !knownWorkingMute, result?.muted == false,
+           let entryID = route.registryEntryID, entryID != 0 {
+            observedNativeUnmutes[target.path] = (entryID, route.chipAddress)
+        }
         // Only a newer slider request can finish confirming an interrupted write.
         // A failed transaction or its safety mute cannot authorize a later click.
         if let sliderWrites, result?.accepted != true, sentUnmute || isCurrentSpeakerChange(pending) {
             sliderWrites.volume = nil
             sliderWrites.muted = nil
         }
+        let readAt = ProcessInfo.processInfo.systemUptime
+        stateLock.withLock {
+            speakerBeliefRevision &+= 1
+            speakerBeliefs[target.path] = result.map {
+                BrightnessSupport.SpeakerBelief(level: $0.level, muted: $0.muted, generation: generation,
+                                                readAt: readAt, predicted: false, revision: speakerBeliefRevision)
+            }
+        }
         guard let result, current() else { return nil }
-        let panel = BrightnessSupport.SpeakerTarget(displayID: id, path: target.path,
-                                                   connectionGeneration: target.connectionGeneration)
         let confirmed = sliderWrites?.volume == result.level
             || (sliderWrites?.muted != nil && sliderWrites?.muted == result.muted)
         return (BrightnessDisplay.Audio(target: panel, volume: result.level.volume, muted: result.muted,
@@ -3872,11 +4014,25 @@ final class BrightnessService: ObservableObject {
         return known.entryID == registryEntryID && known.chip == chip
     }
 
+    private func ignoresNativeMute(path: String, registryEntryID: UInt64?, chip: UInt32) -> Bool {
+        guard let known = ignoredNativeMutes[path] else { return false }
+        return known.entryID == registryEntryID && known.chip == chip
+    }
+
+    private func observesNativeUnmute(path: String, registryEntryID: UInt64?, chip: UInt32) -> Bool {
+        guard let known = observedNativeUnmutes[path] else { return false }
+        return known.entryID == registryEntryID && known.chip == chip
+    }
+
     private func probeAudio(for id: CGDirectDisplayID, service: CFTypeRef, chip: UInt32, path: String,
                             registryEntryID: UInt64? = nil)
         -> (hasNativeMute: Bool, unmutesLeavingZero: Bool, muteVersion: UInt16?, state: BrightnessDisplay.Audio)? {
         let knownZeroUnmute = confirmsZeroUnmute(path: path, registryEntryID: registryEntryID, chip: chip)
         if !knownZeroUnmute { confirmedZeroUnmutes[path] = nil }
+        let knownIgnoredMute = ignoresNativeMute(path: path, registryEntryID: registryEntryID, chip: chip)
+        if !knownIgnoredMute { ignoredNativeMutes[path] = nil }
+        let knownWorkingMute = observesNativeUnmute(path: path, registryEntryID: registryEntryID, chip: chip)
+        if !knownWorkingMute { observedNativeUnmutes[path] = nil }
         guard wantsMonitorVolume, BrightnessSupport.shouldProbe(
             pathKey: path, rememberedPaths: rememberedPaths(DefaultsKey.displayAudioSilentPaths)),
               case let .replied(current, maximum) = ddcProbe(BrightnessSupport.audioVolumeCode,
@@ -3898,7 +4054,8 @@ final class BrightnessService: ObservableObject {
         func versionEndpointIsCurrent() -> Bool {
             wantsMonitorVolume && ((registryEntryID ?? 0) == 0 || Self.speakerEndpointIsConnected(registryEntryID))
         }
-        if case let .replied(value, range) = ddcProbe(BrightnessSupport.audioMuteCode, for: id, service: service, chip: chip) {
+        let persistedIgnoredMute = rememberedPaths(DefaultsKey.displayAudioIgnoredMutePaths).contains(path)
+        if !knownIgnoredMute, case let .replied(value, range) = ddcProbe(BrightnessSupport.audioMuteCode, for: id, service: service, chip: chip) {
             // Ask the version only when the two interpretations disagree. A
             // failed optional read leaves ordinary volume available.
             let ambiguous = BrightnessSupport.muteReply(current: value, maximum: range) == nil
@@ -3914,8 +4071,21 @@ final class BrightnessService: ObservableObject {
             if unmutesLeavingZero && knownZeroUnmute && Self.speakerEndpointIsConnected(registryEntryID) {
                 nativeMute = false
             }
+            if persistedIgnoredMute {
+                if nativeMute == true {
+                    nativeMute = nil
+                    if let entryID = registryEntryID, entryID != 0 {
+                        ignoredNativeMutes[path] = (entryID, chip)
+                    }
+                } else if nativeMute == false {
+                    rememberPath(path, key: DefaultsKey.displayAudioIgnoredMutePaths, remembered: false)
+                }
+            }
         }
         guard wantsMonitorVolume else { return nil }
+        if nativeMute == false, let entryID = registryEntryID, entryID != 0 {
+            observedNativeUnmutes[path] = (entryID, chip)
+        }
         let target = BrightnessSupport.SpeakerTarget(displayID: id, path: path,
                                                      connectionGeneration: stateLock.withLock { audioLifetime })
         let canToggleMute = nativeMute != nil && Self.speakerEndpointIsConnected(registryEntryID)

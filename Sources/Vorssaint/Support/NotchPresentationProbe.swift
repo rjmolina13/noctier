@@ -20,7 +20,7 @@ enum NotchPresentationProbe {
     /// The floating buttons take the same glass choice as `surface`. The suite
     /// is only registered, so nothing is written to disk.
     private static let glassDefaults: UserDefaults = {
-        let defaults = UserDefaults(suiteName: "com.vorssaint.tests.notch-presentation")!
+        let defaults = UserDefaults(suiteName: "com.noctier.tests.notch-presentation")!
         defaults.register(defaults: [DefaultsKey.notchLiquidGlassEnabled: CommandLine.arguments.contains("--glass")])
         return defaults
     }()
@@ -773,6 +773,14 @@ enum NotchPresentationProbe {
         }
         tracksClosingGlass = true
         host.present(size: geometry.notice, geometry: geometry, animated: true, transitionContent: .dismiss)
+        // The leaving content fades and blurs out with the closing shape,
+        // rather than vanishing in the frame that swaps the page out.
+        if !reduceMotion, host.contentProbeTransition?.type != .fade {
+            failures.append("closing content swapped out without a fade")
+        }
+        if !reduceMotion, !host.contentProbeBlurred {
+            failures.append("closing content left without a departing blur")
+        }
         var completedActions = 0
         host.whenSettled { completedActions += 1 }
         if !reduceMotion, completedActions != 0 { failures.append("screen action ran before the closing transition finished") }
@@ -781,13 +789,14 @@ enum NotchPresentationProbe {
         if host.resizeCount != beforeBurst { failures.append("value burst restarted the resize") }
         advance(0.08)
         checkBackdrop(host, failures: &failures)
-        if !reduceMotion, host.contentProbeOpacity > 0.01 {
-            failures.append("closing left content visible under the moving clip")
+        if !reduceMotion, host.contentProbeOpacity != 1 {
+            failures.append("closing hid the content its fade was keeping on screen")
         }
         if host.contentProbeAlpha != 1 {
             failures.append("closing disabled the hosting view's interaction frame")
         }
-        advance(0.52)
+        // The fade runs the shape's settle time, which can pass 0.52 s.
+        advance(0.8)
         tracksClosingGlass = false
         if !reduceMotion, (closingGlassOpenness ?? 1) > 0.15 {
             failures.append("glass reached the black strip still open: \(closingGlassOpenness ?? 1)")
@@ -799,10 +808,28 @@ enum NotchPresentationProbe {
         if host.contentProbeOpacity != 1 {
             failures.append("settled content remained hidden")
         }
+        if host.contentProbeTransition != nil {
+            failures.append("closing transition outlived its shape")
+        }
         if host.contentProbeBlurred || host.contentProbeGrowing {
             failures.append("content settled after closing kept its blur or growth")
         }
         if completedActions != 1 { failures.append("transition completion did not run exactly once") }
+        // Reopening while the close is still fading leaves no trace of the
+        // departing motion behind.
+        host.present(size: geometry.expanded, geometry: geometry, animated: true, transitionContent: .reveal)
+        advance(0.52)
+        host.present(size: geometry.collapsed, geometry: geometry, animated: true, transitionContent: .dismiss)
+        advance(0.1)
+        host.present(size: geometry.expanded, geometry: geometry, animated: true, transitionContent: .reveal)
+        advance(0.8)
+        if !matchesNativeFrame(host.panel.frame, geometry.frame(for: geometry.expanded)) {
+            failures.append("reopening during a close did not settle")
+        }
+        if host.contentProbeOpacity != 1 || host.contentProbeBlurred
+            || host.contentProbeTransition != nil || host.contentProbeGrowing {
+            failures.append("reopening during a close kept the departing motion")
+        }
         // A leaving notice stays drawn while the shape closes around it, and
         // is gone before the resting content returns.
         host.present(size: geometry.collapsed, geometry: geometry, animated: true, transitionContent: .depart)
@@ -948,7 +975,7 @@ enum NotchPresentationProbe {
         // its centre travelling with its width, so the camera's gap stays put.
         if !capsule {
             func drawnShift() -> CGFloat { host.visibleFrame.midX - screen.frame.midX }
-            let lopsided = NotchNoticeWings(leading: 160, trailing: 40)
+            let lopsided = NotchWingWidths(leading: 160, trailing: 40)
             var shifted = geometry
             shifted.surfaceShift = geometry.noticeShift(lopsided)
             let size = geometry.noticeSize(wings: lopsided)
@@ -965,7 +992,7 @@ enum NotchPresentationProbe {
             // Swapping equally wide notices still moves their centre. The
             // shift cannot be inferred from width when that width stays put.
             var equalWidth = geometry
-            equalWidth.surfaceShift = geometry.noticeShift(NotchNoticeWings(leading: 40, trailing: 160))
+            equalWidth.surfaceShift = geometry.noticeShift(NotchWingWidths(leading: 40, trailing: 160))
             for destination in [equalWidth, shifted] {
                 let before = drawnShift()
                 host.present(size: size, geometry: destination, animated: true, steady: true)
@@ -985,7 +1012,7 @@ enum NotchPresentationProbe {
                     failures.append("an equal-width notice replacement did not settle at its new centre")
                 }
             }
-            let mirrored = NotchNoticeWings(leading: 40, trailing: 120)
+            let mirrored = NotchWingWidths(leading: 40, trailing: 120)
             var other = geometry
             other.surfaceShift = geometry.noticeShift(mirrored)
             host.present(size: geometry.noticeSize(wings: mirrored), geometry: other, animated: true, transitionContent: .replace)
@@ -999,6 +1026,25 @@ enum NotchPresentationProbe {
             if !matchesNativeFrame(host.panel.frame, geometry.frame(for: geometry.collapsed)) || abs(drawnShift()) > 0.5 {
                 failures.append("closing a lopsided notice did not return the island to the camera")
             }
+
+            var agentGeometry = geometry
+            agentGeometry.compactSideRoom = 200
+            for (before, after) in [("9:59", "10:00"), ("59:59", "1:00:00")] {
+                let short = agentGeometry.compactAgentGeometry(providers: 1, reading: before)
+                let long = agentGeometry.compactAgentGeometry(providers: 1, reading: after)
+                host.present(size: short.compactActivitySize, geometry: short, animated: false)
+                let original = host.visibleFrame
+                host.present(size: long.compactActivitySize, geometry: long, animated: true)
+                advance(0.09)
+                let moving = host.visibleFrame
+                advance(0.6)
+                let settled = host.visibleFrame
+                if abs(moving.minX - original.minX) > 1 || abs(settled.minX - original.minX) > 0.5
+                    || settled.maxX <= original.maxX || !matchesNativeFrame(settled, long.frame(for: long.compactActivitySize)) {
+                    failures.append("the provider edge moved or the reading failed to grow at \(before) → \(after)")
+                }
+            }
+            host.present(size: geometry.collapsed, geometry: geometry, animated: false)
         }
         noticeHeightLimit = nil
         if maxAnchorError > 0.5 { failures.append("window detached from top: \(maxAnchorError)") }
@@ -1114,12 +1160,12 @@ enum NotchPresentationProbe {
             if bubbles.quickAccessProbeTrackingAreas != 1 {
                 failures.append("floating controls did not create exactly one hover corridor")
             }
-            // Glass shades the circles like the island at the same height, and
-            // like its lip below it. Sampled under the glyph.
+            // Glass shades the circles after the island at the same height,
+            // and after its lip below it. Sampled under the glyph.
             for point in bubbles.quickAccessProbeCenters {
                 let sample = CGPoint(x: point.x, y: point.y - 15)
                 let depth = min(1, (bubbles.panel.frame.maxY - sample.y) / geometry.expanded.height)
-                let expected = quickAccessGlass ? 1 - 0.45 * pow(depth, 2.5) : 1
+                let expected = quickAccessGlass ? NotchQuickAccessView.glassShade(island: 1 - 0.45 * pow(depth, 2.5)) : 1
                 let opacity = bubbles.quickAccessProbeOpacity(at: sample) ?? 0
                 if abs(opacity - expected) > 0.04 {
                     failures.append("a floating control on the \(side) side drew opacity \(opacity), expected \(expected)")

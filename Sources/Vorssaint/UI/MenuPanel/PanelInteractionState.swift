@@ -11,22 +11,33 @@ final class PanelInteractionState {
     /// apps. This is one input to the close policy, not the policy itself.
     var viewKeepsPopoverOpen = false
 
-    /// The Settings page of the utility the panel is currently hosting, so the
-    /// footer's Settings button lands on it instead of on the general page.
-    /// Nil while the panel shows its own lists.
-    var hostedSettingsPage: SettingsPage?
-
     /// A SwiftUI alert or confirmation dialog is presented from the popover.
     /// Closing its parent window underneath the presentation can leave AppKit's
     /// modal state orphaned and make the next panel unresponsive.
     var isPresentingPopoverModal = false
 
+    /// Leaving a hosted scan cancels discovery. A cleanup or removal that the
+    /// user has already confirmed keeps running after returning to the list.
+    static func cancelScanOnClose(of utility: AppFeature?, from host: UUID) {
+        switch utility {
+        case .cleaner:
+            JunkCleaner.shared.cancelHostedScan(from: host)
+        case .uninstaller:
+            AppUninstaller.shared.cancelHostedScan(from: host)
+        default:
+            break
+        }
+    }
+
     /// The one answer every AppKit dismissal path uses. Service state lives
     /// here so the generic popover host does not know about individual tools,
     /// and operations stay protected even after the user switches panel tabs.
     var preventsPopoverDismissal: Bool {
-        viewKeepsPopoverOpen
-            || isPresentingPopoverModal
+        viewKeepsPopoverOpen || hasWorkInProgress
+    }
+
+    var hasWorkInProgress: Bool {
+        isPresentingPopoverModal
             || AirPlayRouteManager.isPresentingPicker
             || HomebrewManager.shared.operationStatus?.isActive == true
             || cleanerIsRunning

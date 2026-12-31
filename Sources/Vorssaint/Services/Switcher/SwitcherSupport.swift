@@ -422,6 +422,7 @@ struct SwitcherSearchRecord: Equatable {
 enum SwitcherLetterAction: Equatable {
     case closeWindow
     case quitApp
+    case hideApp
     case pinSearch
 }
 
@@ -628,6 +629,10 @@ struct SwitcherIconRowLayout: Equatable {
     let columns: Int
     let rows: Int
     let visibleRows: Int
+    /// How far the window preview cards scale. The icon row stays at `scale`,
+    /// but the cards follow the switcher's preview size as far as the screen
+    /// can hold the cards this layout reserves room for.
+    let previewScale: CGFloat
 
     var isWrapped: Bool { rows > 1 }
 
@@ -654,10 +659,17 @@ struct SwitcherIconRowLayout: Equatable {
     static var appTileWidth: CGFloat { iconLabelWidth + 12 }
     static var windowLabelWidth: CGFloat { 120 * scale }
     static var windowTileWidth: CGFloat { windowLabelWidth + 12 }
-    static var previewCardWidth: CGFloat { 220 * scale }
-    static var previewCardHeight: CGFloat { 164 * scale }
+    static let basePreviewCardWidth: CGFloat = 220
+    static let basePreviewCardHeight: CGFloat = 164
+    var previewCardWidth: CGFloat { Self.basePreviewCardWidth * previewScale }
+    var previewCardHeight: CGFloat { Self.basePreviewCardHeight * previewScale }
     static var appEntryIconSize: CGFloat { 66 * scale }
-    static var previewHeight: CGFloat { previewCardHeight + 76 * scale }
+    var previewHeight: CGFloat { Self.previewHeight(previewScale: previewScale) }
+    static func previewHeight(previewScale: CGFloat) -> CGFloat {
+        basePreviewCardHeight * previewScale + previewChromeHeight
+    }
+    /// The app header and padding around the preview cards.
+    static var previewChromeHeight: CGFloat { 76 * scale }
     static var hintHeight: CGFloat { 28 * scale }
     static var hintGap: CGFloat { 8 * scale }
     static var hintBarWidth: CGFloat { 300 * scale }
@@ -677,15 +689,32 @@ struct SwitcherIconRowLayout: Equatable {
     /// the row puts between them. The preview viewport is sized from this and
     /// decides whether it has anything to scroll from it, so the two can never
     /// disagree about what fits.
-    static func naturalPreviewWidth(cardCount: Int) -> CGFloat {
+    func naturalPreviewWidth(cardCount: Int) -> CGFloat {
+        Self.naturalPreviewWidth(cardCount: cardCount, previewScale: previewScale)
+    }
+
+    static func naturalPreviewWidth(cardCount: Int, previewScale: CGFloat) -> CGFloat {
         let count = max(0, cardCount)
-        return CGFloat(count) * previewCardWidth + CGFloat(max(0, count - 1)) * spacing
+        return CGFloat(count) * basePreviewCardWidth * previewScale + CGFloat(max(0, count - 1)) * spacing
+    }
+
+    /// The preview scale the user picked, reduced only as far as needed for
+    /// `cardCount` cards to sit side by side and for the panel to keep one icon
+    /// row inside the screen budget. Never below the icon row's own scale, so
+    /// no size gets smaller than the icon row has always drawn it.
+    static func fittedPreviewScale(cardCount: Int,
+                                   maxPreviewContentWidth: CGFloat,
+                                   heightBudget: CGFloat) -> CGFloat {
+        let count = CGFloat(max(1, cardCount))
+        let widthFit = (maxPreviewContentWidth - (count - 1) * spacing) / (count * basePreviewCardWidth)
+        let heightFit = (heightBudget - previewChromeHeight) / basePreviewCardHeight
+        return max(scale, min(PreviewSizing.switcherScale, widthFit, heightFit))
     }
 
     /// Whether every preview card is on screen at once, so the scroll view has
     /// nothing to scroll to.
     func previewFitsWithoutScrolling(cardCount: Int) -> Bool {
-        Self.naturalPreviewWidth(cardCount: cardCount) <= previewContentWidth
+        naturalPreviewWidth(cardCount: cardCount) <= previewContentWidth
     }
 
     /// The widest row the panel has to hold. Panel sizing and the rows
@@ -731,7 +760,8 @@ struct SwitcherIconRowLayout: Equatable {
                                              showsShortcutHints: true,
                                              columns: 1,
                                              rows: 1,
-                                             visibleRows: 1)
+                                             visibleRows: 1,
+                                             previewScale: scale)
 
     static func compute(appCount rawAppCount: Int,
                         selectedWindowCount rawWindowCount: Int,
@@ -755,8 +785,7 @@ struct SwitcherIconRowLayout: Equatable {
         let rows = wraps ? (appCount + columns - 1) / columns : 1
         let rowIcons = wraps ? columns : appCount
         let naturalAppRowWidth = CGFloat(rowIcons) * tileWidth + CGFloat(max(0, rowIcons - 1)) * spacing
-        let naturalPreviewWidth = Self.naturalPreviewWidth(cardCount: windowCount)
-        let maxPreviewContentWidth = max(previewCardWidth, maxContentWidth - previewPanelPadding * 2)
+        let maxPreviewContentWidth = maxContentWidth - previewPanelPadding * 2
         let appRowWidth = min(naturalAppRowWidth, maxAppContentWidth)
         let appRowSurfaceWidth = min(appRowWidth + rowHorizontalPadding * 2, maxContentWidth)
         // Reserve room for a pair whenever any app has multiple windows. Use
@@ -766,8 +795,19 @@ struct SwitcherIconRowLayout: Equatable {
         let reservedCardCount = sessionScope == .frontmostApp
             ? max(windowCount, maximumWindowCount)
             : min(2, max(windowCount, maximumWindowCount))
-        let previewCeiling = min(maxPreviewContentWidth,
-                                 max(Self.naturalPreviewWidth(cardCount: reservedCardCount),
+        let shortcutHintHeight = showsShortcutHints ? hintGap + hintHeight : 0
+        // Fit the cards for a pair even when no app has one yet, so the size
+        // does not change with the windows that happen to be open.
+        let previewScale = fittedPreviewScale(
+            cardCount: max(2, reservedCardCount),
+            maxPreviewContentWidth: maxPreviewContentWidth,
+            heightBudget: screenVisibleFrame.height * 0.85 - previewGap - rowHeight
+                - shortcutHintHeight - padding * 2 - searchTopInset)
+        let previewCardWidth = basePreviewCardWidth * previewScale
+        let naturalPreviewWidth = Self.naturalPreviewWidth(cardCount: windowCount, previewScale: previewScale)
+        let previewCeiling = min(max(previewCardWidth, maxPreviewContentWidth),
+                                 max(Self.naturalPreviewWidth(cardCount: reservedCardCount,
+                                                              previewScale: previewScale),
                                      appRowSurfaceWidth - previewPanelPadding * 2))
         let previewWidth = min(naturalPreviewWidth, previewCeiling)
         let previewSurfaceWidth = min(previewWidth + previewPanelPadding * 2, maxContentWidth)
@@ -784,7 +824,7 @@ struct SwitcherIconRowLayout: Equatable {
         // counts as visible: that keeps the edge-hover paging switched off.
         let visibleIconCount = wraps ? appCount : min(appCount, fitByWidth)
         let width = contentWidth + padding * 2
-        let shortcutHintHeight = showsShortcutHints ? hintGap + hintHeight : 0
+        let previewHeight = Self.previewHeight(previewScale: previewScale)
         // Rows beyond what the screen holds scroll. Budget for the taller of
         // the two things above the icons, so either mode fits.
         let aboveIcons = max(previewHeight + previewGap, simpleTitleHeight + simpleTitleGap)
@@ -803,7 +843,8 @@ struct SwitcherIconRowLayout: Equatable {
                                      showsShortcutHints: showsShortcutHints,
                                      columns: wraps ? columns : visibleIconCount,
                                      rows: rows,
-                                     visibleRows: visibleRows)
+                                     visibleRows: visibleRows,
+                                     previewScale: previewScale)
     }
 
     static func compute(count rawCount: Int, screenVisibleFrame: CGRect) -> SwitcherIconRowLayout {
@@ -1492,6 +1533,28 @@ enum SwitcherSupport {
         return windowSpacesCount == 0
     }
 
+    /// Whether an app's Accessibility "minimized" answer is stale. Some apps
+    /// keep a closed window in their list with that flag set (issue #512,
+    /// Finder), and the window keeps its Space, so the leftover check cannot
+    /// see it. A window the Dock really holds carries the window server's
+    /// minimized tag, also with "Minimize windows into application icon"
+    /// (measured on macOS 27.2 with TextEdit and Finder). One that is off
+    /// screen, ordered out and without the tag was closed. Every missing
+    /// answer, a hidden app and a visible surface keep the window, so a real
+    /// minimized window is never dropped on a guess. The window server
+    /// questions are asked only for a suspect.
+    /// `SpaceWindowBridge.unlistedWindowWasClosed` covers the opposite case,
+    /// a closed window the app no longer lists, with the same ordering and
+    /// tag. Keep the two in step.
+    static func minimizedClaimIsStale(isOnScreen: Bool,
+                                      isAppHidden: Bool,
+                                      isOrderedIn: () -> Bool?,
+                                      hasMinimizedTag: () -> Bool?) -> Bool {
+        guard !isOnScreen, !isAppHidden else { return false }
+        guard isOrderedIn() == false else { return false }
+        return hasMinimizedTag() == false
+    }
+
     /// Whether a failed Accessibility read means the app never answered, as
     /// opposed to answering that the attribute has no value. The per-window
     /// messaging timeout reports itself as `cannotComplete`.
@@ -1855,6 +1918,11 @@ enum SwitcherSupport {
             if currentSpaceOnly, item.isOnHiddenSpace,
                let here = items[index...].firstIndex(where: { $0.pid == item.pid && !$0.isOnHiddenSpace }) {
                 representativeIndex = here
+            } else if !currentSpaceOnly,
+                      let video = items[index...].firstIndex(where: {
+                          $0.pid == item.pid && $0.isFullscreenVideo && $0.isOnHiddenSpace
+                      }) {
+                representativeIndex = video
             }
             groups.append(SwitcherAppGroup(pid: item.pid,
                                            appName: item.appName,
@@ -2211,10 +2279,18 @@ enum SwitcherSupport {
     /// nothing then keeps ⌘Tab working instead of leaving it dead until the
     /// app holding it lets go.
     ///
+    /// While a Carbon stand-in is registered the colliding native keys are
+    /// held even without the take-over: macOS answers its own ⌘Tab before
+    /// any Carbon hotkey (measured on 26.7), and the tap that normally beats
+    /// it is blind. Without this, a switcher already bound to ⌘Tab gave way
+    /// to the macOS one whenever an app held secure input, such as a locked
+    /// Safari private window. They go back the moment secure input ends.
+    ///
     /// Full-screen games that can cover the panel also release the native
     /// shortcuts so the user can switch apps through macOS.
     static func nativeHotkeyIDs(takeOverSystemShortcuts: Bool,
                                 secureInputEnabled: Bool,
+                                secureInputStandIn: Bool = false,
                                 exclusiveFullscreen: Bool = false,
                                 appsShortcut: GlobalShortcut,
                                 windowShortcut: GlobalShortcut,
@@ -2226,7 +2302,7 @@ enum SwitcherSupport {
                 SwitcherNativeSymbolicHotKey(rawValue: entry.id).map { ($0, entry.shortcut) }
             },
             uniquingKeysWith: { first, _ in first })
-        return Set(nativeHotkeysToSuppress(takeOverSystemShortcuts: takeOverSystemShortcuts,
+        return Set(nativeHotkeysToSuppress(takeOverSystemShortcuts: takeOverSystemShortcuts || secureInputStandIn,
                                            appsShortcut: appsShortcut,
                                            windowShortcut: windowShortcut,
                                            allWindowsShortcut: allWindowsShortcut,
@@ -2252,11 +2328,13 @@ enum SwitcherSupport {
         }
     }
 
+    /// Independent of the take-over: the tap owns the shortcut either way,
+    /// so secure input must not hand it to macOS just because the user left
+    /// macOS's own keys alone the rest of the time.
     static func secureInputHotKeysWanted(canStartSession: Bool, capturingShortcut: Bool,
-                                         takeOverSystemShortcuts: Bool, secureInputEnabled: Bool,
+                                         secureInputEnabled: Bool,
                                          registrationFailed: Bool) -> Bool {
-        canStartSession && !capturingShortcut && takeOverSystemShortcuts
-            && secureInputEnabled && !registrationFailed
+        canStartSession && !capturingShortcut && secureInputEnabled && !registrationFailed
     }
 
     static func secureInputHotKeyShortcuts(appsShortcut: GlobalShortcut,
@@ -2458,12 +2536,12 @@ enum SwitcherSupport {
     }
 
     /// The letters the panel acts on: W closes the highlighted window, Q quits
-    /// its app, and, when `pinSearchEnabled`, S pins the search field open so
+    /// its app, H hides it like the system switcher does, and, when `pinSearchEnabled`, S pins the search field open so
     /// it no longer needs the session's modifier held to stay on screen — that
     /// modifier is what turns some keys into special characters instead of
     /// plain letters, e.g. ⌥S types "ß". S is opt-in: existing users who type it as
     /// the first letter of a search keep filtering by "s" until they turn the
-    /// preference on. A keyboard answers by the letter it types, so all three
+    /// preference on. A keyboard answers by the letter it types, so all four
     /// keys stay where they are printed even on layouts that move them
     /// (measured: French and Italian put W elsewhere, Turkish moves both).
     /// Layouts that type no Latin letter at all, like Cyrillic and Greek, go
@@ -2475,6 +2553,7 @@ enum SwitcherSupport {
             switch keyCode {
             case USKeyPosition.w: return .closeWindow
             case USKeyPosition.q: return .quitApp
+            case USKeyPosition.h: return .hideApp
             case USKeyPosition.s where pinSearchEnabled: return .pinSearch
             default: return nil
             }
@@ -2482,6 +2561,7 @@ enum SwitcherSupport {
         switch letter {
         case "w": return .closeWindow
         case "q": return .quitApp
+        case "h": return .hideApp
         case "s" where pinSearchEnabled: return .pinSearch
         default:
             // ⌥ turns S into "ß", and adding Caps Lock on top turns it into
@@ -2506,6 +2586,7 @@ enum SwitcherSupport {
         static let q: Int64 = 12
         static let w: Int64 = 13
         static let s: Int64 = 1
+        static let h: Int64 = 4
     }
 
     /// The plain letter a keystroke typed, when it typed one. Accents fold

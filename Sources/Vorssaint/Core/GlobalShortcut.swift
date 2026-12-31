@@ -257,6 +257,10 @@ struct GlobalShortcut: Equatable, Hashable {
     // takes it over keeps the muscle memory and only the grid changes.
     static let commandBarEmojiDefault = GlobalShortcut(keyCode: Int64(kVK_Space),
                                                        modifiers: [.control, .command])
+    static let menuBarTrayToggleDefault = GlobalShortcut(keyCode: Int64(kVK_ANSI_J),
+                                                         modifiers: [.control, .option, .command])
+    static let menuBarTraySearchDefault = GlobalShortcut(keyCode: Int64(kVK_ANSI_G),
+                                                         modifiers: [.control, .option, .command])
 
     static func saved(for key: String, fallback: GlobalShortcut) -> GlobalShortcut {
         if let raw = UserDefaults.standard.string(forKey: key),
@@ -485,6 +489,27 @@ struct GlobalShortcut: Equatable, Hashable {
             }
             return Self.fallbackAnsiKeyLabel(for: keyCode)
         }
+    }
+
+    /// What the window-cycling key of the macOS "Move focus to next window"
+    /// shortcut prints on the current keyboard. It is the same physical key on
+    /// every layout, but only a US one prints a backtick on it: German and
+    /// other ISO layouts print `<` there (issue #4325). Falls back to the
+    /// backtick when the layout has no printable cap for it.
+    static func windowCycleKeyLabel() -> String {
+        layoutKeyLabel(for: Int64(kVK_ANSI_Grave), usesCommand: true) ?? "`"
+    }
+
+    /// Localized copy writes that shortcut as the US ⌘` in every language.
+    /// Swaps in the cap the user's keyboard actually has, so the caption names
+    /// the key they can press.
+    ///
+    /// A view that shows the text keeps the key in state and passes it here,
+    /// refreshing it on `keyboardLayoutDidChange`, so a layout switch updates
+    /// a caption that is already on screen.
+    static func localizingWindowCycleKey(in text: String,
+                                         key: String = windowCycleKeyLabel()) -> String {
+        text.replacingOccurrences(of: "⌘`", with: "⌘" + key)
     }
 
     private static func fallbackAnsiKeyLabel(for keyCode: Int64) -> String? {
@@ -772,6 +797,8 @@ enum GlobalShortcutRole: CaseIterable, Identifiable {
     case keyboardBrightnessIncrease
     case pointerNextDisplay
     case notch
+    case menuBarTrayToggle
+    case menuBarTraySearch
 
     var id: String { storageKey }
 
@@ -813,6 +840,8 @@ enum GlobalShortcutRole: CaseIterable, Identifiable {
         case .keyboardBrightnessIncrease: return DefaultsKey.keyboardBrightnessIncreaseShortcut
         case .pointerNextDisplay: return DefaultsKey.pointerDisplayShortcut
         case .notch: return DefaultsKey.notchShortcut
+        case .menuBarTrayToggle: return DefaultsKey.menuBarTrayToggleShortcut
+        case .menuBarTraySearch: return DefaultsKey.menuBarTraySearchShortcut
         }
     }
 
@@ -854,6 +883,8 @@ enum GlobalShortcutRole: CaseIterable, Identifiable {
         case .keyboardBrightnessIncrease: return .keyboardBrightnessIncreaseDefault
         case .pointerNextDisplay: return .pointerNextDisplayDefault
         case .notch: return .notchDefault
+        case .menuBarTrayToggle: return .menuBarTrayToggleDefault
+        case .menuBarTraySearch: return .menuBarTraySearchDefault
         }
     }
 
@@ -863,7 +894,10 @@ enum GlobalShortcutRole: CaseIterable, Identifiable {
 
     static let clearedShortcutStorageValue = "none"
 
-    var supportsClearing: Bool { self == .keepAwake || self == .snippetLibrary }
+    var supportsClearing: Bool {
+        self == .keepAwake || self == .snippetLibrary
+            || self == .menuBarTrayToggle || self == .menuBarTraySearch
+    }
 
     func assignedShortcut(storedValue: (String) -> String? = { UserDefaults.standard.string(forKey: $0) })
         -> GlobalShortcut? {
@@ -944,6 +978,8 @@ enum GlobalShortcutRole: CaseIterable, Identifiable {
             return FeatureStrings.brightness(L10n.shared.language).keyboardBrightnessIncrease
         case .pointerNextDisplay: return PointerDisplayStrings.localized(L10n.shared.language).title
         case .notch: return FeatureStrings.notch(L10n.shared.language).title
+        case .menuBarTrayToggle: return FeatureStrings.menuBarTray(L10n.shared.language).toggleShortcutLabel
+        case .menuBarTraySearch: return FeatureStrings.menuBarTray(L10n.shared.language).searchShortcutLabel
         }
     }
 
@@ -1010,6 +1046,7 @@ enum GlobalShortcutRole: CaseIterable, Identifiable {
             return [DefaultsKey.keyboardBrightnessShortcutsEnabled]
         case .pointerNextDisplay: return [DefaultsKey.pointerDisplayEnabled]
         case .notch: return [DefaultsKey.notchEnabled, DefaultsKey.notchShortcutEnabled]
+        case .menuBarTrayToggle, .menuBarTraySearch: return [DefaultsKey.menuBarTrayEnabled]
         }
     }
 
@@ -1044,6 +1081,7 @@ enum GlobalShortcutRole: CaseIterable, Identifiable {
         case .keyboardBrightnessDecrease, .keyboardBrightnessIncrease: return .brightness
         case .pointerNextDisplay: return .windowLayout
         case .notch: return .notch
+        case .menuBarTrayToggle, .menuBarTraySearch: return .menuBarTray
         }
     }
 

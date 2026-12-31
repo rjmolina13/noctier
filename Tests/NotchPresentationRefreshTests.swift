@@ -192,6 +192,7 @@ enum NotchPresentationRefreshContract {
         var outlineEnabled = false
         var outlineColor = NSColor.white
         var transitions: [NotchContentTransition] = []
+        var reservedWidth: CGFloat?
         func setOutline(enabled: Bool, color: NSColor) {
             outlineEnabled = enabled
             outlineColor = color
@@ -200,8 +201,9 @@ enum NotchPresentationRefreshContract {
         func setPointerOver(_ over: Bool) {}
         func present(size: CGSize, geometry: NotchGeometry, animated: Bool,
                      transitionContent: NotchContentTransition, quickAccess: NotchQuickAccessConfiguration?,
-                     revealFromHidden: Bool, usesGlass: Bool, steady: Bool) {
+                     revealFromHidden: Bool, usesGlass: Bool, steady: Bool, reservedWidth: CGFloat?) {
             transitions.append(transitionContent)
+            self.reservedWidth = reservedWidth
             self.steady = steady
             departsContent = transitionContent == .depart && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
             self.usesGlass = usesGlass
@@ -300,6 +302,7 @@ enum NotchPresentationRefreshContract {
         var hoverState = NotchHoverState()
         var windowHost: Host? = Host()
         var panel: Panel? { windowHost?.panel }
+        var barLevel: Int?
         var geometry = NotchGeometry(screen: CGRect(x: 0, y: 0, width: 1440, height: 900),
                                      safeAreaTop: 32, cameraWidth: 210)
         var expandedPageTop = NotchPageTop.row
@@ -309,7 +312,7 @@ enum NotchPresentationRefreshContract {
         var compactActivityGeometry: NotchGeometry { geometry.compactTimerGeometry(showsDownloads: false) }
         var showsIdleContent = true
         var surfaceSize: CGSize {
-            if fullscreenCompact { return geometry.restingSize(showsContent: false) }
+            if fullscreenCompact { return geometry.bareCutout }
             if captureControls != nil { return captureControlsCollapsed ? geometry.collapsed : geometry.peek }
             if !expanded, compactActivityIsVisible { return compactActivityGeometry.compactActivitySize }
             if !expanded { return geometry.restingSize(showsContent: showsIdleContent) }
@@ -322,7 +325,7 @@ enum NotchPresentationRefreshContract {
         var musicStripShowsControl = false
         var calendarJoinHovered = false
         var calendarStripJoinsOnActivate = false
-        var namedMusicWings: NotchNoticeWings?
+        var namedMusicWings: NotchWingWidths?
         var musicStripNamesSong = false
         var musicStripStandIn: NotchCompactMusicSnapshot?
         func musicStripSnapshot(for reading: NotchCompactMusicSnapshot) -> NotchCompactMusicSnapshot {
@@ -333,7 +336,7 @@ enum NotchPresentationRefreshContract {
         var menuSpaceSyncs = 0
         func syncMenuSpaceMonitoring() { menuSpaceSyncs += 1 }
         func syncHostedStatusMonitoring() {}
-        var menuSpaceRoom: CGFloat?
+        var menuSpaceRoom: NotchWingWidths?
         var statusItemOverlap = false
         var displayID: CGDirectDisplayID? = 1
         var hostedStatusFrames: [CGDirectDisplayID: [CGRect]] = [:]
@@ -381,6 +384,8 @@ enum NotchPresentationRefreshContract {
         /// As in the island, a panel that passes its clicks on takes none at the edge.
         func syncScreenEdgeClicks() { edgeClicksEnabled = panel?.ignoresMouseEvents == false }
         func removeScreenEdgeClickMonitors() { edgeClicksEnabled = false }
+        func syncScreenEdgeScrolls() {}
+        func removeScreenEdgeScrollMonitors() {}
     }
 
     private static func restingCameraChecks(_ suite: TestSuite) {
@@ -396,7 +401,7 @@ enum NotchPresentationRefreshContract {
         let cameraLevel: Int
         if #available(macOS 27, *) { cameraLevel = NotchPanel.normalLevel }
         else { cameraLevel = NotchPanel.restingLevel }
-        suite.expect(host.panel.frame == bare.physicalCamera && host.panel.level == cameraLevel && !host.panel.ignoresMouseEvents,
+        suite.expect(host.panel.frame == bare.restingCamera && host.panel.level == cameraLevel && !host.panel.ignoresMouseEvents,
                      "a camera-sized island receives hover above a hosted bar, keeping the old order on earlier systems")
         service.hoverOpeningEnabled = false
         service.syncRestingMousePolicy()
@@ -489,7 +494,7 @@ enum NotchPresentationRefreshContract {
         }
         let notched = Service()
         notched.geometry.compactSideRoom = 64
-        notched.menuSpaceRoom = 64
+        notched.menuSpaceRoom = .equal(64)
         notched.expanded = false
         notched.refreshPresentation(animated: false)
         let whole = notched.geometry.frame(for: notched.surfaceSize)
@@ -631,7 +636,7 @@ enum NotchPresentationRefreshContract {
         let simulated = Service()
         simulated.geometry = NotchGeometry(screen: simulated.geometry.screen, safeAreaTop: 0, cameraWidth: 0,
                                            compactSideRoom: 64)
-        simulated.menuSpaceRoom = 64
+        simulated.menuSpaceRoom = .equal(64)
         simulated.expanded = false
         var presents = 0
         simulated.windowHost?.onPresent = { _ in presents += 1 }
@@ -813,7 +818,7 @@ enum NotchPresentationRefreshContract {
         leaving.expanded = false
         leaving.compactActivityIsVisible = true
         leaving.compactActivity = .music
-        leaving.namedMusicWings = NotchNoticeWings(leading: 140, trailing: 38)
+        leaving.namedMusicWings = NotchWingWidths(leading: 140, trailing: 38)
         leaving.musicStripNamesSong = true
         leaving.rememberPresentedMusic(playback: NotchPlayback(track: 1), artwork: nil, tint: nil)
         leaving.namedMusicWings = nil
@@ -835,10 +840,32 @@ enum NotchPresentationRefreshContract {
                      "a held song standing in for a reading without a name leaves as the strip showed it, named")
     }
 
+    /// A page narrower than the chosen width, such as the player, and the
+    /// full-width gallery after it keep one window width, so widening the
+    /// island never moves the window's edge under a leaving page.
+    private static func reservedWidthChecks(_ suite: TestSuite) {
+        let service = Service()
+        service.geometry = NotchGeometry(screen: CGRect(x: 0, y: 0, width: 1440, height: 900),
+                                         safeAreaTop: 32, cameraWidth: 210, layout: .spacious)
+        service.selected = .music
+        service.refreshPresentation()
+        let narrow = service.surfaceSize.width
+        let player = service.windowHost?.reservedWidth
+        service.selected = .downloads
+        service.refreshPresentation()
+        let wide = service.surfaceSize.width
+        suite.expect(narrow < wide, "the player reads narrower than a full-width page")
+        suite.expect(player != nil && player == service.windowHost?.reservedWidth && player! >= wide,
+                     "an open island keeps one window width for its narrow and full-width pages")
+        service.expanded = false
+        service.refreshPresentation()
+        suite.expect(service.windowHost?.reservedWidth == nil, "the closed island's window fits the island again")
+    }
+
     /// Level readings below the page: off until chosen, and while one shows
     /// there the island grows by its row and the page keeps its height.
     private static func levelBelowChecks(_ suite: TestSuite) {
-        let domain = "com.vorssaint.tests.notch-level-below"
+        let domain = "com.noctier.tests.notch-level-below"
         let defaults = Foundation.UserDefaults(suiteName: domain)!
         defaults.removePersistentDomain(forName: domain)
         defer { defaults.removePersistentDomain(forName: domain) }
@@ -955,6 +982,7 @@ enum NotchPresentationRefreshContract {
         page.expandedPageTop = .wrapsCamera
         suite.expect(page.expandedGeometry.headerCameraGap == 210 && page.expandedGeometry.pageTopInset == 0,
                      "a page that wraps the camera starts at the top of the row")
+        reservedWidthChecks(suite)
         captureControlsChecks(suite)
         let picker = Service()
         picker.expanded = false
@@ -988,8 +1016,8 @@ enum NotchPresentationRefreshContract {
         fullscreen.refreshPresentation()
         suite.expect(fullscreen.panel?.isVisible == true && !fullscreen.acceptsSystemFeedback
                      && fullscreen.acceptsUserInteraction && fullscreen.panel?.level == NotchPanel.normalLevel
-                     && fullscreen.edgeClicksEnabled && fullscreen.windowHost?.targetSize == fullscreen.geometry.restingSize(showsContent: false)
-                     && fullscreen.windowHost?.activationRect.size == fullscreen.geometry.restingSize(showsContent: false),
+                     && fullscreen.edgeClicksEnabled && fullscreen.windowHost?.targetSize == fullscreen.geometry.bareCutout
+                     && fullscreen.windowHost?.activationRect.size == fullscreen.geometry.bareCutout,
                      "fullscreen keeps a black, clickable cutout without automatic feedback or activity wings")
         fullscreen.windowHost?.activate?()
         fullscreen.refreshPresentation()
@@ -999,7 +1027,7 @@ enum NotchPresentationRefreshContract {
                      "clicking the fullscreen cutout opens the island")
         fullscreen.collapse()
         fullscreen.refreshPresentation()
-        suite.expect(fullscreen.panel?.isVisible == true && fullscreen.windowHost?.targetSize == fullscreen.geometry.restingSize(showsContent: false),
+        suite.expect(fullscreen.panel?.isVisible == true && fullscreen.windowHost?.targetSize == fullscreen.geometry.bareCutout,
                      "closing in fullscreen returns to the clickable black cutout")
         fullscreen.hiddenInFullscreen = false
         fullscreen.refreshPresentation()
@@ -1075,6 +1103,12 @@ enum NotchPresentationRefreshContract {
         resting.refreshPresentation(animated: false)
         suite.expect(resting.panel?.level == NotchPanel.restingLevel && resting.panel?.ignoresMouseEvents == false,
                      "a persistent resting panel accepts native clicks in uncovered space at the status level")
+        resting.barLevel = 102
+        resting.refreshPresentation(animated: false)
+        suite.expect(resting.panel?.level == 102, "a resting panel stays over another app's bar on the menu bar")
+        resting.barLevel = nil
+        resting.refreshPresentation(animated: false)
+        suite.expect(resting.panel?.level == NotchPanel.restingLevel, "the panel returns to the status level once the bar is gone")
         let coveredFrame = resting.geometry.frame(for: resting.surfaceSize)
         resting.hostedStatusFrames = [2: [coveredFrame]]
         resting.refreshPresentation(animated: false)
@@ -1260,7 +1294,7 @@ enum NotchPresentationRefreshContract {
         simulated.refreshPresentation(animated: false)
         suite.expect(simulated.panel?.isVisible == false && !simulated.edgeClicksEnabled,
                "an unmeasured simulated cutout does not cover a menu or receive screen-edge clicks")
-        simulated.applyMenuSpace(0)
+        simulated.applyMenuSpace(.zero)
         suite.expect(simulated.panel?.isVisible == true && simulated.edgeClicksEnabled
                && simulated.windowHost?.frame == simulated.geometry.frame(for: simulated.surfaceSize),
                "a confirmed free center can show the simulated cutout without side room")
@@ -1275,7 +1309,7 @@ enum NotchPresentationRefreshContract {
                "a center collision hides even an unchanged bare simulated cutout")
         for active in [false, true] {
             simulated.compactActivityIsVisible = active
-            simulated.applyMenuSpace(64)
+            simulated.applyMenuSpace(.equal(64))
             suite.expect(simulated.panel?.isVisible == true && simulated.edgeClicksEnabled,
                    "free menu space restores idle and active simulated content")
             simulated.applyMenuSpace(nil)
@@ -1393,7 +1427,7 @@ enum NotchPresentationRefreshContract {
         roomless.refreshPresentation()
         suite.expect(roomless.panel?.isVisible == false && roomless.hiddenUntilHover,
                      "with no room beside a simulated cutout, a hidden island set to show activity waits for the pointer")
-        roomless.applyMenuSpace(64)
+        roomless.applyMenuSpace(.equal(64))
         suite.expect(roomless.panel?.isVisible == true && !roomless.hiddenUntilHover,
                      "room from the menus brings a waiting activity into view")
         roomless.applyMenuSpace(nil)

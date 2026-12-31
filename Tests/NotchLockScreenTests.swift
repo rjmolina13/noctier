@@ -46,6 +46,10 @@ enum NotchLockScreenTests {
         suite.expect(!closing.hearsLockChange && !dark.hearsLockChange && !switched.hearsLockChange,
                      "closing the lid, a dark display or a switched user plays no padlock")
         suite.expect(!saver.hearsLockChange, "a lock that follows an idle screen saver plays no padlock")
+        var poweringOff = NotchSessionState()
+        poweringOff.poweringOff = true
+        suite.expect(!poweringOff.canPresent && poweringOff.canRunTimer,
+                     "a logout, restart or shut down hides the island but keeps its timers")
     }
 
     static func preferenceContracts(_ suite: TestSuite) {
@@ -54,7 +58,7 @@ enum NotchLockScreenTests {
                      "the lock screen and its sounds are both opt-in")
         suite.expect(SettingsBackupSupport.exportKeys().isSuperset(of: [DefaultsKey.notchLockScreen, DefaultsKey.notchLockSounds]),
                      "settings backups carry the lock screen preferences")
-        let domain = "com.vorssaint.tests.notch-lock-screen"
+        let domain = "com.noctier.tests.notch-lock-screen"
         let defaults = UserDefaults(suiteName: domain)!
         defaults.removePersistentDomain(forName: domain)
         defer { defaults.removePersistentDomain(forName: domain) }

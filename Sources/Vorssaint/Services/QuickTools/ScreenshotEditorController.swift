@@ -549,18 +549,17 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
 
     // MARK: - Zoom
 
-    static let zoomRange: ClosedRange<CGFloat> = 0.05...3
+    static let zoomRange = ScreenshotSupport.editorZoomRange
 
-    /// Multiplies the current zoom (pinch, ⌃ scroll, ⌘ plus and minus).
+    /// Multiplies the current zoom (pinch, scroll, ⌘ plus and minus).
     func adjustZoom(by factor: CGFloat) {
         let current = zoomOverride ?? currentDisplayZoom
-        zoomOverride = min(max(current * factor, Self.zoomRange.lowerBound),
-                           Self.zoomRange.upperBound)
+        zoomOverride = ScreenshotSupport.clampedEditorZoom(current * factor)
     }
 
     /// Absolute zoom for pinch gestures anchored at the gesture's start.
     func setZoom(_ zoom: CGFloat) {
-        zoomOverride = min(max(zoom, Self.zoomRange.lowerBound), Self.zoomRange.upperBound)
+        zoomOverride = ScreenshotSupport.clampedEditorZoom(zoom)
     }
 
     func pasteImage(_ image: CGImage) -> Bool {
@@ -1466,6 +1465,15 @@ final class ScreenshotEditorController: NSObject, NSWindowDelegate {
         window.isReleasedWhenClosed = false
         window.delegate = self
         window.collectionBehavior = [.fullScreenAuxiliary, .moveToActiveSpace]
+        // A full-screen Space, Split View above all, keeps its tiles above a
+        // normal-level auxiliary window, so the editor opened there out of
+        // sight and out of reach (#3112). Float it above them instead.
+        let overFullScreenSpace = Self.activeSpaceIsFullScreen()
+        if overFullScreenSpace {
+            window.level = .floating
+            // Floating leaves layer 0; keep it in the switcher regardless.
+            window.identifier = WindowEnumerator.switchableFloatingIdentifier
+        }
 
         // Chrome must equal the view's designed margins exactly (rail 64 +
         // sides, action band above, style band below), so a fresh window
@@ -1478,14 +1486,30 @@ final class ScreenshotEditorController: NSObject, NSWindowDelegate {
 
         self.window = window
         installKeyMonitor()
-        NSApp.activate(ignoringOtherApps: true)
-        window.makeKeyAndOrderFront(nil)
+        if overFullScreenSpace {
+            // Put the window on this Space first, so activating has a window
+            // here to go to instead of travelling to a desktop Space.
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+        }
         // Let the window appear before starting competing Vision workloads.
         DispatchQueue.main.async { [weak self] in
             guard let self, self.window?.isVisible == true else { return }
             self.model.recognizeText()
             self.model.recognizeQRCodes()
         }
+    }
+
+    /// Whether the Space showing under the pointer, where the editor opens,
+    /// is a native full-screen one.
+    private static func activeSpaceIsFullScreen() -> Bool {
+        guard let screen = NSScreen.withMouse ?? NSScreen.main,
+              let topology = SpaceWindowBridge.topology() else { return false }
+        return topology.isFullscreen(on: screen.displayID,
+                                     separateSpaces: NSScreen.screensHaveSeparateSpaces)
     }
 
     func close() {
@@ -1524,19 +1548,37 @@ final class ScreenshotEditorController: NSObject, NSWindowDelegate {
             }
             return event
         }
-        // Control-scroll adjusts canvas zoom.
+        // Control-scroll always zooms; plain wheel zoom can be enabled in
+        // Settings without taking scrolling away from long captures by default.
         scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
             guard let self, let window = self.window,
                   ScreenshotSupport.editorOwnsKeyEvent(
                     eventWindowNumber: event.windowNumber,
                     editorWindowNumber: window.windowNumber,
-                    editorIsKey: window.isKeyWindow),
-                  event.modifierFlags.contains(.control)
+                    editorIsKey: window.isKeyWindow)
             else { return event }
-            let delta = event.scrollingDeltaY
-            guard delta != 0 else { return nil }
-            let clamped = max(-24, min(24, delta))
-            self.model.adjustZoom(by: 1 + clamped * 0.014)
+            let modifiers = event.modifierFlags
+                .intersection([.control, .shift, .option, .command])
+            let delta: CGFloat
+            if let cgEvent = event.cgEvent {
+                delta = ScreenshotSupport.editorWheelDelta(
+                    scrollingDelta: event.scrollingDeltaY,
+                    lineDelta: cgEvent.getIntegerValueField(.scrollWheelEventDeltaAxis1),
+                    fixedPointDelta: cgEvent.getDoubleValueField(
+                        .scrollWheelEventFixedPtDeltaAxis1))
+            } else {
+                delta = event.scrollingDeltaY
+            }
+            guard let factor = ScreenshotSupport.editorWheelZoomFactor(
+                scrollingDeltaY: delta,
+                control: modifiers.contains(.control),
+                shift: modifiers.contains(.shift),
+                option: modifiers.contains(.option),
+                command: modifiers.contains(.command),
+                plainWheelZoom: UserDefaults.standard.bool(
+                    forKey: DefaultsKey.screenshotEditorWheelZoom))
+            else { return event }
+            if factor != 1 { self.model.adjustZoom(by: factor) }
             return nil
         }
     }

@@ -34,10 +34,11 @@ struct SwitcherSettings: View {
     private var pages: SettingsPageStrings { FeatureStrings.settingsPages(l10n.language) }
     private var switcherEngaged: Bool { switcherEnabled && AppFeature.switcher.isAvailable }
     /// Only then does the macOS switcher on ⌘Tab need explaining: without the
-    /// take-over, or without the Accessibility grant the tap needs, it answers
-    /// anyway and keeps answering after secure input ends.
+    /// Accessibility grant the tap needs, it answers anyway and keeps
+    /// answering after secure input ends. The take-over does not matter here:
+    /// the secure input stand-in covers the shortcut with it on or off.
     private var switcherReplacesSystemShortcuts: Bool {
-        switcherEngaged && switcherTakeOverSystemShortcuts && permissions.accessibility
+        switcherEngaged && permissions.accessibility
     }
     private var switcherWindowlessAppsSelection: Binding<String> {
         Binding(
@@ -186,12 +187,8 @@ struct SwitcherSettings: View {
                             AppSwitcher.shared.syncWithPreferences()
                         }
                 }
-                // Secure input hides every key from the switcher's tap. When
-                // its Carbon stand-ins cannot register, ⌘Tab goes back to macOS
-                // until it ends, and without a word here the macOS switcher
-                // looks like the replacement stopped working.
-                if switcherReplacesSystemShortcuts, secureInput.holder != .off, !switcherCoversSecureInput {
-                    SecureInputRow(blocking: .switcher)
+                if switcherReplacesSystemShortcuts, secureInput.holder != .off {
+                    SecureInputRow(blocking: switcherCoversSecureInput ? .switcherLimited : .switcher)
                         .padding(.leading, settingsRowTextInset)
                 }
                 Text(String(format: l10n.s.switcherUsageHintFormat,

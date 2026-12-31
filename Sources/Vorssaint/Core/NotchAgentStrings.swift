@@ -79,6 +79,7 @@ struct NotchAgentStrings {
     let claudeCodeSignedOut: String
     let claudeCodeOutdated: String
     let claudeCodeUnreachable: String
+    let claudeCodeNoLimits: String
     let openClaude: String
     let getClaude: String
     let priceUpdates: String
@@ -114,6 +115,11 @@ struct NotchAgentStrings {
     func left(_ share: String) -> String { String(format: leftFormat, share) }
     func usedShare(_ share: String) -> String { String(format: usedFormat, share) }
     func updated(_ when: String) -> String { String(format: updatedFormat, when) }
+    /// A reading as VoiceOver says it, with its age once it shows quieter.
+    func reading(_ reading: String, staleSince observed: Date?, locale: Locale) -> String {
+        guard let observed else { return reading }
+        return reading + ", " + updated(observed.formatted(.relative(presentation: .named).locale(locale)))
+    }
     func claudeLimitsCurrent(_ when: String) -> String { String(format: claudeLimitsCurrentFormat, when) }
     func claudeLimitsStale(_ when: String) -> String { String(format: claudeLimitsStaleFormat, when) }
     func pricesFrom(_ day: String) -> String { String(format: pricesFromFormat, day) }
@@ -126,6 +132,7 @@ struct NotchAgentStrings {
         case .needsSignIn: return claudeCodeSignedOut
         case .outdated: return claudeCodeOutdated
         case .unreachable: return claudeCodeUnreachable
+        case .noLimits: return claudeCodeNoLimits
         }
     }
 
@@ -263,13 +270,14 @@ extension NotchAgentStrings {
         claudeLimitsTitle: "Claude plan limits",
         claudeLimitsCurrentFormat: "Read from the Claude app, updated %@",
         claudeLimitsStaleFormat: "The Claude app last checked them %@.",
-        claudeLimitsMenuBar: "Claude checks your limits only while its icon is in the menu bar. Turn the icon on in the Claude app settings, and your limits appear here within minutes.",
+        claudeLimitsMenuBar: "Claude checks your limits only while its icon is in the menu bar, and may pause when the icon’s menu has not been opened for a while. Turn the icon on in the Claude app settings, or right-click it to open its menu, and your limits appear here within minutes.",
         claudeLimitsNoApp: "Plan limits come from Claude Code or from the Claude app, which is not on this Mac. Until then, the 5-hour session is estimated from Claude Code activity.",
-        claudeLimitsPrivacy: "Claude Code checks your account’s limits, including use on other machines, with its own sign-in, which Vorssaint never reads. No prompt is sent. When it cannot check, the percentages the Claude app saves on this Mac are used.",
+        claudeLimitsPrivacy: "Claude Code checks your account’s limits, including use on other machines, with its own sign-in, which Noctier never reads. No prompt is sent. When it cannot check, the percentages the Claude app saves on this Mac are used.",
         claudeCodeMissing: "Claude Code was not found on this Mac.",
         claudeCodeSignedOut: "Sign in to Claude Code so it can check your account’s limits.",
         claudeCodeOutdated: "Update Claude Code so it can check your account’s limits.",
         claudeCodeUnreachable: "Claude Code could not check your account’s limits. It tries again later.",
+        claudeCodeNoLimits: "Claude Code is signed in but has no limits to report. That happens while nonessential traffic is turned off for it, in its settings or by your organization.",
         openClaude: "Open Claude",
         getClaude: "Get the Claude app",
         priceUpdates: "Keep prices up to date",
@@ -291,7 +299,7 @@ extension NotchAgentStrings {
         resetsSignIn: "Sign in to Codex with a plan to see resets",
         resetsUpdate: "Update Codex to use resets here",
         resetsCheckFailed: "Couldn’t check resets",
-        resetsHelp: "A reset renews the Codex session and weekly limits at once. Codex checks your resets with its own sign-in, which Vorssaint never reads.")
+        resetsHelp: "A reset renews the Codex session and weekly limits at once. Codex checks your resets with its own sign-in, which Noctier never reads.")
 
     static let nl = NotchAgentStrings(
         title: "AI-agenten",
@@ -364,11 +372,12 @@ extension NotchAgentStrings {
         claudeLimitsStaleFormat: "Claude heeft deze voor het laatst gecontroleerd %@.",
         claudeLimitsMenuBar: "Claude controleert je limieten alleen zolang het symbool in de menubalk staat. Schakel het symbool in via de instellingen van de Claude-app. Je limieten verschijnen hier binnen enkele minuten.",
         claudeLimitsNoApp: "Abonnementslimieten komen uit Claude Code of de Claude-app, die niet op deze Mac staat. Tot die tijd wordt de sessie van 5 uur geschat op basis van Claude Code-activiteit.",
-        claudeLimitsPrivacy: "Claude Code controleert de limieten van je account, inclusief gebruik op andere computers, met eigen inloggegevens die Vorssaint nooit leest. Er wordt geen prompt verstuurd. Als controle niet lukt, worden de percentages gebruikt die de Claude-app op deze Mac bewaart.",
+        claudeLimitsPrivacy: "Claude Code controleert de limieten van je account, inclusief gebruik op andere computers, met eigen inloggegevens die Noctier nooit leest. Er wordt geen prompt verstuurd. Als controle niet lukt, worden de percentages gebruikt die de Claude-app op deze Mac bewaart.",
         claudeCodeMissing: "Claude Code is niet gevonden op deze Mac.",
         claudeCodeSignedOut: "Log in bij Claude Code zodat het de limieten van je account kan controleren.",
         claudeCodeOutdated: "Werk Claude Code bij zodat het de limieten van je account kan controleren.",
         claudeCodeUnreachable: "Claude Code kon de limieten van je account niet controleren. Het probeert het later opnieuw.",
+        claudeCodeNoLimits: "Claude Code is ingelogd, maar geeft geen limieten door. Dat gebeurt zolang niet-essentieel verkeer hiervoor is uitgeschakeld in de instellingen of door je organisatie.",
         openClaude: "Open Claude",
         getClaude: "Download de Claude-app",
         priceUpdates: "Houd prijzen bijgewerkt",
@@ -390,7 +399,7 @@ extension NotchAgentStrings {
         resetsSignIn: "Log in bij Codex met een abonnement om herstelmomenten te zien",
         resetsUpdate: "Werk Codex bij om hier herstelmomenten te gebruiken",
         resetsCheckFailed: "Herstelmomenten controleren mislukt",
-        resetsHelp: "Een herstelmoment vernieuwt de Codex-sessie- en weeklimieten tegelijk. Codex controleert je herstelmomenten met eigen inloggegevens die Vorssaint nooit leest.")
+        resetsHelp: "Een herstelmoment vernieuwt de Codex-sessie- en weeklimieten tegelijk. Codex controleert je herstelmomenten met eigen inloggegevens die Noctier nooit leest.")
 
     static let uk = NotchAgentStrings(
         title: "ШІ-агенти",
@@ -461,13 +470,14 @@ extension NotchAgentStrings {
         claudeLimitsTitle: "Ліміти плану Claude",
         claudeLimitsCurrentFormat: "Прочитано з програми Claude, оновлено %@",
         claudeLimitsStaleFormat: "Програма Claude востаннє перевіряла їх %@.",
-        claudeLimitsMenuBar: "Claude перевіряє ліміти, лише коли його значок є на смузі меню. Увімкніть значок у налаштуваннях програми Claude, і ліміти з’являться тут протягом кількох хвилин.",
+        claudeLimitsMenuBar: "Claude перевіряє ліміти, лише коли його значок є на смузі меню, і може призупинити перевірку, якщо меню значка давно не відкривали. Увімкніть значок у налаштуваннях програми Claude або клацніть його правою кнопкою, щоб відкрити меню, і ліміти з’являться тут протягом кількох хвилин.",
         claudeLimitsNoApp: "Ліміти плану надходять із Claude Code або з програми Claude, якої немає на цьому Mac. Поки що п’ятигодинний сеанс оцінюється за активністю Claude Code.",
-        claudeLimitsPrivacy: "Claude Code перевіряє ліміти облікового запису, включно з використанням на інших комп’ютерах, через власний вхід, який Vorssaint ніколи не читає. Жодних запитів до моделі не надсилається. Якщо перевірити не вдається, використовуються відсотки, які програма Claude зберігає на цьому Mac.",
+        claudeLimitsPrivacy: "Claude Code перевіряє ліміти облікового запису, включно з використанням на інших комп’ютерах, через власний вхід, який Noctier ніколи не читає. Жодних запитів до моделі не надсилається. Якщо перевірити не вдається, використовуються відсотки, які програма Claude зберігає на цьому Mac.",
         claudeCodeMissing: "Claude Code не знайдено на цьому Mac.",
         claudeCodeSignedOut: "Увійдіть у Claude Code, щоб він міг перевіряти ліміти облікового запису.",
         claudeCodeOutdated: "Оновіть Claude Code, щоб він міг перевіряти ліміти облікового запису.",
         claudeCodeUnreachable: "Claude Code не зміг перевірити ліміти облікового запису. Він спробує знову пізніше.",
+        claudeCodeNoLimits: "У Claude Code виконано вхід, але лімітів він не повідомив. Так буває, коли для нього вимкнено необов’язковий трафік: у його налаштуваннях або вашою організацією.",
         openClaude: "Відкрити Claude",
         getClaude: "Завантажити програму Claude",
         priceUpdates: "Підтримувати ціни актуальними",
@@ -489,7 +499,7 @@ extension NotchAgentStrings {
         resetsSignIn: "Увійдіть у Codex із планом, щоб бачити скидання",
         resetsUpdate: "Оновіть Codex, щоб використовувати скидання тут",
         resetsCheckFailed: "Не вдалося перевірити скидання",
-        resetsHelp: "Скидання одразу поновлює ліміти сеансу й тижня Codex. Codex перевіряє ваші скидання через власний вхід, який Vorssaint ніколи не читає.")
+        resetsHelp: "Скидання одразу поновлює ліміти сеансу й тижня Codex. Codex перевіряє ваші скидання через власний вхід, який Noctier ніколи не читає.")
 
     static let ptBR = NotchAgentStrings(
         title: "Agentes de IA",
@@ -560,13 +570,14 @@ extension NotchAgentStrings {
         claudeLimitsTitle: "Limites do plano do Claude",
         claudeLimitsCurrentFormat: "Lidos do app Claude, atualizados %@",
         claudeLimitsStaleFormat: "O app Claude verificou os limites pela última vez %@.",
-        claudeLimitsMenuBar: "O Claude só verifica os limites enquanto o ícone dele está na barra de menus. Ative o ícone nos ajustes do app Claude, e os limites aparecem aqui em poucos minutos.",
+        claudeLimitsMenuBar: "O Claude só verifica os limites enquanto o ícone dele está na barra de menus, e pode pausar quando o menu do ícone não é aberto há algum tempo. Ative o ícone nos ajustes do app Claude ou clique nele com o botão direito para abrir o menu, e os limites aparecem aqui em poucos minutos.",
         claudeLimitsNoApp: "Os limites do plano vêm do Claude Code ou do app Claude, que não está neste Mac. Até lá, a sessão de 5 horas é estimada pela atividade do Claude Code.",
-        claudeLimitsPrivacy: "O Claude Code verifica os limites da sua conta, incluindo o uso em outras máquinas, com o próprio login, que o Vorssaint nunca lê. Nenhum prompt é enviado. Quando ele não consegue verificar, são usados os percentuais que o app Claude salva neste Mac.",
+        claudeLimitsPrivacy: "O Claude Code verifica os limites da sua conta, incluindo o uso em outras máquinas, com o próprio login, que o Noctier nunca lê. Nenhum prompt é enviado. Quando ele não consegue verificar, são usados os percentuais que o app Claude salva neste Mac.",
         claudeCodeMissing: "O Claude Code não foi encontrado neste Mac.",
         claudeCodeSignedOut: "Entre no Claude Code para que ele possa verificar os limites da sua conta.",
         claudeCodeOutdated: "Atualize o Claude Code para que ele possa verificar os limites da sua conta.",
         claudeCodeUnreachable: "O Claude Code não conseguiu verificar os limites da sua conta. Ele tenta de novo mais tarde.",
+        claudeCodeNoLimits: "O Claude Code está conectado, mas não informou os limites. Isso acontece enquanto o tráfego não essencial está desativado para ele, nos ajustes dele ou pela sua organização.",
         openClaude: "Abrir o Claude",
         getClaude: "Baixar o app Claude",
         priceUpdates: "Manter os preços atualizados",
@@ -588,7 +599,7 @@ extension NotchAgentStrings {
         resetsSignIn: "Entre no Codex com um plano para ver as redefinições",
         resetsUpdate: "Atualize o Codex para usar as redefinições aqui",
         resetsCheckFailed: "Não foi possível verificar as redefinições",
-        resetsHelp: "Uma redefinição renova de uma vez os limites da sessão e da semana do Codex. O Codex verifica suas redefinições com o próprio login, que o Vorssaint nunca lê.")
+        resetsHelp: "Uma redefinição renova de uma vez os limites da sessão e da semana do Codex. O Codex verifica suas redefinições com o próprio login, que o Noctier nunca lê.")
 
     static let es = NotchAgentStrings(
         title: "Agentes de IA",
@@ -659,13 +670,14 @@ extension NotchAgentStrings {
         claudeLimitsTitle: "Límites del plan de Claude",
         claudeLimitsCurrentFormat: "Leídos de la app de Claude, actualizados %@",
         claudeLimitsStaleFormat: "La app de Claude los revisó por última vez %@.",
-        claudeLimitsMenuBar: "Claude solo revisa los límites mientras su icono está en la barra de menús. Activa el icono en los ajustes de la app de Claude, y los límites aparecerán aquí en pocos minutos.",
+        claudeLimitsMenuBar: "Claude solo revisa los límites mientras su icono está en la barra de menús, y puede pausar la revisión si el menú del icono lleva un tiempo sin abrirse. Activa el icono en los ajustes de la app de Claude o haz clic derecho en él para abrir su menú, y los límites aparecerán aquí en pocos minutos.",
         claudeLimitsNoApp: "Los límites del plan vienen de Claude Code o de la app de Claude, que no está en este Mac. Mientras tanto, la sesión de 5 horas se estima a partir de la actividad de Claude Code.",
-        claudeLimitsPrivacy: "Claude Code comprueba los límites de tu cuenta, incluido el uso en otros equipos, con su propio inicio de sesión, que Vorssaint nunca lee. No se envía ninguna instrucción al modelo. Si no puede comprobarlos, se usan los porcentajes que la app de Claude guarda en este Mac.",
+        claudeLimitsPrivacy: "Claude Code comprueba los límites de tu cuenta, incluido el uso en otros equipos, con su propio inicio de sesión, que Noctier nunca lee. No se envía ninguna instrucción al modelo. Si no puede comprobarlos, se usan los porcentajes que la app de Claude guarda en este Mac.",
         claudeCodeMissing: "No se encontró Claude Code en este Mac.",
         claudeCodeSignedOut: "Inicia sesión en Claude Code para que pueda comprobar los límites de tu cuenta.",
         claudeCodeOutdated: "Actualiza Claude Code para que pueda comprobar los límites de tu cuenta.",
         claudeCodeUnreachable: "Claude Code no pudo comprobar los límites de tu cuenta. Volverá a intentarlo más tarde.",
+        claudeCodeNoLimits: "Claude Code tiene la sesión iniciada, pero no informó de los límites. Ocurre mientras el tráfico no esencial está desactivado para él, en sus ajustes o por tu organización.",
         openClaude: "Abrir Claude",
         getClaude: "Descargar la app de Claude",
         priceUpdates: "Mantener los precios al día",
@@ -687,7 +699,7 @@ extension NotchAgentStrings {
         resetsSignIn: "Inicia sesión en Codex con un plan para ver los reinicios",
         resetsUpdate: "Actualiza Codex para usar los reinicios aquí",
         resetsCheckFailed: "No se pudieron comprobar los reinicios",
-        resetsHelp: "Un reinicio renueva a la vez los límites de la sesión y de la semana de Codex. Codex comprueba tus reinicios con su propio inicio de sesión, que Vorssaint nunca lee.")
+        resetsHelp: "Un reinicio renueva a la vez los límites de la sesión y de la semana de Codex. Codex comprueba tus reinicios con su propio inicio de sesión, que Noctier nunca lee.")
 
     static let ca = NotchAgentStrings(
         title: "Agents d’IA",
@@ -761,11 +773,12 @@ extension NotchAgentStrings {
         claudeLimitsStaleFormat: "L’app Claude els va comprovar per última vegada %@.",
         claudeLimitsMenuBar: "El Claude només comprova els límits mentre té la icona a la barra de menús. Activa la icona a la configuració de l’app Claude i els límits apareixeran aquí en pocs minuts.",
         claudeLimitsNoApp: "Els límits del pla provenen del Claude Code o de l’app Claude, que no és en aquest Mac. Mentrestant, la sessió de 5 hores s’estima a partir de l’activitat del Claude Code.",
-        claudeLimitsPrivacy: "El Claude Code comprova els límits del compte, inclòs l’ús en altres ordinadors, amb el seu propi inici de sessió, que el Vorssaint no llegeix mai. No s’envia cap instrucció. Quan no els pot comprovar, es fan servir els percentatges que l’app Claude desa en aquest Mac.",
+        claudeLimitsPrivacy: "El Claude Code comprova els límits del compte, inclòs l’ús en altres ordinadors, amb el seu propi inici de sessió, que el Noctier no llegeix mai. No s’envia cap instrucció. Quan no els pot comprovar, es fan servir els percentatges que l’app Claude desa en aquest Mac.",
         claudeCodeMissing: "No s’ha trobat el Claude Code en aquest Mac.",
         claudeCodeSignedOut: "Inicia la sessió al Claude Code perquè pugui comprovar els límits del compte.",
         claudeCodeOutdated: "Actualitza el Claude Code perquè pugui comprovar els límits del compte.",
         claudeCodeUnreachable: "El Claude Code no ha pogut comprovar els límits del compte. Ho tornarà a provar més tard.",
+        claudeCodeNoLimits: "El Claude Code té la sessió iniciada, però no ha informat de cap límit. Això passa mentre el trànsit no essencial estigui desactivat a la seva configuració o per la teva organització.",
         openClaude: "Obre el Claude",
         getClaude: "Obtén l’app Claude",
         priceUpdates: "Mantén els preus actualitzats",
@@ -787,7 +800,7 @@ extension NotchAgentStrings {
         resetsSignIn: "Inicia la sessió al Codex amb un pla per veure els restabliments",
         resetsUpdate: "Actualitza el Codex per fer servir els restabliments aquí",
         resetsCheckFailed: "No s’han pogut comprovar els restabliments",
-        resetsHelp: "Un restabliment renova alhora els límits de la sessió i de la setmana del Codex. El Codex comprova els restabliments amb el seu propi inici de sessió, que el Vorssaint no llegeix mai.")
+        resetsHelp: "Un restabliment renova alhora els límits de la sessió i de la setmana del Codex. El Codex comprova els restabliments amb el seu propi inici de sessió, que el Noctier no llegeix mai.")
 
     static let sk = NotchAgentStrings(
         title: "AI agenti",
@@ -858,13 +871,14 @@ extension NotchAgentStrings {
         claudeLimitsTitle: "Limity plánu Claude",
         claudeLimitsCurrentFormat: "Načítané z aplikácie Claude, aktualizované %@",
         claudeLimitsStaleFormat: "Aplikácia Claude ich naposledy skontrolovala %@.",
-        claudeLimitsMenuBar: "Claude kontroluje vaše limity, len kým je jeho ikona v lište. Zapnite ikonu v nastaveniach aplikácie Claude a limity sa tu zobrazia do niekoľkých minút.",
+        claudeLimitsMenuBar: "Claude kontroluje vaše limity, len kým je jeho ikona v lište, a kontrolu môže pozastaviť, ak ste ponuku ikony dlhšie neotvorili. Zapnite ikonu v nastaveniach aplikácie Claude alebo na ňu kliknite pravým tlačidlom a otvorte jej ponuku, a limity sa tu zobrazia do niekoľkých minút.",
         claudeLimitsNoApp: "Limity plánu pochádzajú z Claude Code alebo z aplikácie Claude, ktorá na tomto Macu nie je. Dovtedy sa 5-hodinová relácia odhaduje z aktivity Claude Code.",
-        claudeLimitsPrivacy: "Claude Code kontroluje limity vášho účtu vrátane používania na iných počítačoch, a to vlastným prihlásením, ktoré Vorssaint nikdy nečíta. Neodosiela sa žiadny prompt. Ak kontrola nie je možná, použijú sa percentá, ktoré aplikácia Claude ukladá na tomto Macu.",
+        claudeLimitsPrivacy: "Claude Code kontroluje limity vášho účtu vrátane používania na iných počítačoch, a to vlastným prihlásením, ktoré Noctier nikdy nečíta. Neodosiela sa žiadny prompt. Ak kontrola nie je možná, použijú sa percentá, ktoré aplikácia Claude ukladá na tomto Macu.",
         claudeCodeMissing: "Claude Code sa na tomto Macu nenašiel.",
         claudeCodeSignedOut: "Prihláste sa do Claude Code, aby mohol kontrolovať limity vášho účtu.",
         claudeCodeOutdated: "Aktualizujte Claude Code, aby mohol kontrolovať limity vášho účtu.",
         claudeCodeUnreachable: "Claude Code nemohol skontrolovať limity vášho účtu. Skúsi to znova neskôr.",
+        claudeCodeNoLimits: "Claude Code je prihlásený, ale limity neoznámil. Stáva sa to, kým má vypnutú nepodstatnú komunikáciu, vo svojich nastaveniach alebo vašou organizáciou.",
         openClaude: "Otvoriť Claude",
         getClaude: "Získať aplikáciu Claude",
         priceUpdates: "Udržiavať ceny aktuálne",
@@ -886,7 +900,7 @@ extension NotchAgentStrings {
         resetsSignIn: "Prihláste sa do Codexu s plánom, aby ste videli obnovenia",
         resetsUpdate: "Aktualizujte Codex, aby ste tu mohli používať obnovenia",
         resetsCheckFailed: "Obnovenia sa nepodarilo skontrolovať",
-        resetsHelp: "Obnovenie naraz obnoví limity relácie aj týždňa v Codexe. Codex kontroluje vaše obnovenia vlastným prihlásením, ktoré Vorssaint nikdy nečíta.")
+        resetsHelp: "Obnovenie naraz obnoví limity relácie aj týždňa v Codexe. Codex kontroluje vaše obnovenia vlastným prihlásením, ktoré Noctier nikdy nečíta.")
 
     static let cs = NotchAgentStrings(
         title: "AI agenti",
@@ -959,11 +973,12 @@ extension NotchAgentStrings {
         claudeLimitsStaleFormat: "Aplikace Claude je naposledy zkontrolovala %@.",
         claudeLimitsMenuBar: "Claude kontroluje vaše limity, jen dokud je jeho ikona na liště. Zapněte ikonu v nastavení aplikace Claude a limity se zde zobrazí během několika minut.",
         claudeLimitsNoApp: "Limity plánu pocházejí z Claude Code nebo z aplikace Claude, která na tomto Macu není. Do té doby se 5hodinová relace odhaduje z aktivity Claude Code.",
-        claudeLimitsPrivacy: "Claude Code kontroluje limity vašeho účtu včetně používání na jiných počítačích, a to vlastním přihlášením, které Vorssaint nikdy nečte. Neodesílá se žádný prompt. Pokud kontrola není možná, použijí se procenta, která aplikace Claude ukládá na tomto Macu.",
+        claudeLimitsPrivacy: "Claude Code kontroluje limity vašeho účtu včetně používání na jiných počítačích, a to vlastním přihlášením, které Noctier nikdy nečte. Neodesílá se žádný prompt. Pokud kontrola není možná, použijí se procenta, která aplikace Claude ukládá na tomto Macu.",
         claudeCodeMissing: "Claude Code nebyl na tomto Macu nalezen.",
         claudeCodeSignedOut: "Přihlaste se do Claude Code, aby mohl kontrolovat limity vašeho účtu.",
         claudeCodeOutdated: "Aktualizujte Claude Code, aby mohl kontrolovat limity vašeho účtu.",
         claudeCodeUnreachable: "Claude Code nemohl zkontrolovat limity vašeho účtu. Zkusí to znovu později.",
+        claudeCodeNoLimits: "Claude Code je přihlášen, ale nevrátil žádné limity. Stává se to, když je pro něj vypnutý nepodstatný provoz v jeho nastavení nebo vaší organizací.",
         openClaude: "Otevřít Claude",
         getClaude: "Získat aplikaci Claude",
         priceUpdates: "Udržovat ceny aktuální",
@@ -985,7 +1000,7 @@ extension NotchAgentStrings {
         resetsSignIn: "Přihlaste se do Codexu s plánem, abyste viděli obnovení",
         resetsUpdate: "Aktualizujte Codex, abyste zde mohli používat obnovení",
         resetsCheckFailed: "Obnovení se nepodařilo zkontrolovat",
-        resetsHelp: "Obnovení najednou obnoví limity relace i týdne v Codexu. Codex kontroluje vaše obnovení vlastním přihlášením, které Vorssaint nikdy nečte.")
+        resetsHelp: "Obnovení najednou obnoví limity relace i týdne v Codexu. Codex kontroluje vaše obnovení vlastním přihlášením, které Noctier nikdy nečte.")
 
     static let de = NotchAgentStrings(
         title: "KI-Agenten",
@@ -1056,13 +1071,14 @@ extension NotchAgentStrings {
         claudeLimitsTitle: "Planlimits von Claude",
         claudeLimitsCurrentFormat: "Aus der Claude-App gelesen, aktualisiert %@",
         claudeLimitsStaleFormat: "Die Claude-App hat sie zuletzt %@ geprüft.",
-        claudeLimitsMenuBar: "Claude prüft die Limits nur, solange sein Symbol in der Menüleiste ist. Schalte das Symbol in den Einstellungen der Claude-App ein, dann erscheinen die Limits hier innerhalb weniger Minuten.",
+        claudeLimitsMenuBar: "Claude prüft die Limits nur, solange sein Symbol in der Menüleiste ist, und kann pausieren, wenn das Menü des Symbols länger nicht geöffnet wurde. Schalte das Symbol in den Einstellungen der Claude-App ein oder öffne sein Menü per Rechtsklick, dann erscheinen die Limits hier innerhalb weniger Minuten.",
         claudeLimitsNoApp: "Die Planlimits kommen aus Claude Code oder aus der Claude-App, die nicht auf diesem Mac ist. Bis dahin wird die 5-Stunden-Sitzung aus der Aktivität von Claude Code geschätzt.",
-        claudeLimitsPrivacy: "Claude Code prüft die Limits deines Kontos, einschließlich der Nutzung auf anderen Geräten, mit seiner eigenen Anmeldung, die Vorssaint nie liest. Es wird kein Prompt gesendet. Kann es nicht prüfen, werden die Prozentwerte verwendet, die die Claude-App auf diesem Mac speichert.",
+        claudeLimitsPrivacy: "Claude Code prüft die Limits deines Kontos, einschließlich der Nutzung auf anderen Geräten, mit seiner eigenen Anmeldung, die Noctier nie liest. Es wird kein Prompt gesendet. Kann es nicht prüfen, werden die Prozentwerte verwendet, die die Claude-App auf diesem Mac speichert.",
         claudeCodeMissing: "Claude Code wurde auf diesem Mac nicht gefunden.",
         claudeCodeSignedOut: "Melde dich in Claude Code an, damit es die Limits deines Kontos prüfen kann.",
         claudeCodeOutdated: "Aktualisiere Claude Code, damit es die Limits deines Kontos prüfen kann.",
         claudeCodeUnreachable: "Claude Code konnte die Limits deines Kontos nicht prüfen. Es versucht es später erneut.",
+        claudeCodeNoLimits: "Claude Code ist angemeldet, hat aber keine Limits gemeldet. Das passiert, solange nicht notwendiger Datenverkehr dafür ausgeschaltet ist, in seinen Einstellungen oder durch deine Organisation.",
         openClaude: "Claude öffnen",
         getClaude: "Claude-App laden",
         priceUpdates: "Preise aktuell halten",
@@ -1084,7 +1100,7 @@ extension NotchAgentStrings {
         resetsSignIn: "Melde dich in Codex mit einem Plan an, um Zurücksetzungen zu sehen",
         resetsUpdate: "Aktualisiere Codex, um Zurücksetzungen hier zu nutzen",
         resetsCheckFailed: "Zurücksetzungen konnten nicht geprüft werden",
-        resetsHelp: "Eine Zurücksetzung erneuert das Sitzungs- und das Wochenlimit von Codex auf einmal. Codex prüft deine Zurücksetzungen mit seiner eigenen Anmeldung, die Vorssaint nie liest.")
+        resetsHelp: "Eine Zurücksetzung erneuert das Sitzungs- und das Wochenlimit von Codex auf einmal. Codex prüft deine Zurücksetzungen mit seiner eigenen Anmeldung, die Noctier nie liest.")
 
     static let fr = NotchAgentStrings(
         title: "Agents IA",
@@ -1155,13 +1171,14 @@ extension NotchAgentStrings {
         claudeLimitsTitle: "Limites du forfait Claude",
         claudeLimitsCurrentFormat: "Lues dans l’app Claude, mises à jour %@",
         claudeLimitsStaleFormat: "L’app Claude les a vérifiées pour la dernière fois %@.",
-        claudeLimitsMenuBar: "Claude ne vérifie les limites que lorsque son icône est dans la barre des menus. Activez l’icône dans les réglages de l’app Claude, et les limites apparaîtront ici en quelques minutes.",
+        claudeLimitsMenuBar: "Claude ne vérifie les limites que lorsque son icône est dans la barre des menus, et peut s’interrompre si le menu de l’icône n’a pas été ouvert depuis un moment. Activez l’icône dans les réglages de l’app Claude ou faites un clic droit dessus pour ouvrir son menu, et les limites apparaîtront ici en quelques minutes.",
         claudeLimitsNoApp: "Les limites du forfait viennent de Claude Code ou de l’app Claude, absente de ce Mac. En attendant, la session de 5 heures est estimée d’après l’activité de Claude Code.",
-        claudeLimitsPrivacy: "Claude Code vérifie les limites de votre compte, y compris l’utilisation sur d’autres machines, avec sa propre connexion, que Vorssaint ne lit jamais. Aucune requête n’est envoyée au modèle. S’il ne peut pas vérifier, les pourcentages que l’app Claude enregistre sur ce Mac sont utilisés.",
+        claudeLimitsPrivacy: "Claude Code vérifie les limites de votre compte, y compris l’utilisation sur d’autres machines, avec sa propre connexion, que Noctier ne lit jamais. Aucune requête n’est envoyée au modèle. S’il ne peut pas vérifier, les pourcentages que l’app Claude enregistre sur ce Mac sont utilisés.",
         claudeCodeMissing: "Claude Code est introuvable sur ce Mac.",
         claudeCodeSignedOut: "Connectez-vous à Claude Code pour qu’il puisse vérifier les limites de votre compte.",
         claudeCodeOutdated: "Mettez à jour Claude Code pour qu’il puisse vérifier les limites de votre compte.",
         claudeCodeUnreachable: "Claude Code n’a pas pu vérifier les limites de votre compte. Il réessaiera plus tard.",
+        claudeCodeNoLimits: "Claude Code est connecté, mais n’a indiqué aucune limite. C’est le cas tant que le trafic non essentiel est désactivé pour lui, dans ses réglages ou par votre organisation.",
         openClaude: "Ouvrir Claude",
         getClaude: "Télécharger l’app Claude",
         priceUpdates: "Garder les prix à jour",
@@ -1183,7 +1200,7 @@ extension NotchAgentStrings {
         resetsSignIn: "Connectez-vous à Codex avec un forfait pour voir les réinitialisations",
         resetsUpdate: "Mettez à jour Codex pour utiliser les réinitialisations ici",
         resetsCheckFailed: "Impossible de vérifier les réinitialisations",
-        resetsHelp: "Une réinitialisation renouvelle d’un coup les limites de la session et de la semaine de Codex. Codex vérifie vos réinitialisations avec sa propre connexion, que Vorssaint ne lit jamais.")
+        resetsHelp: "Une réinitialisation renouvelle d’un coup les limites de la session et de la semaine de Codex. Codex vérifie vos réinitialisations avec sa propre connexion, que Noctier ne lit jamais.")
 
     static let it = NotchAgentStrings(
         title: "Agenti IA",
@@ -1254,13 +1271,14 @@ extension NotchAgentStrings {
         claudeLimitsTitle: "Limiti del piano di Claude",
         claudeLimitsCurrentFormat: "Letti dall’app Claude, aggiornati %@",
         claudeLimitsStaleFormat: "L’app Claude li ha controllati l’ultima volta %@.",
-        claudeLimitsMenuBar: "Claude controlla i limiti solo mentre la sua icona è nella barra dei menu. Attiva l’icona nelle impostazioni dell’app Claude, e i limiti compariranno qui in pochi minuti.",
+        claudeLimitsMenuBar: "Claude controlla i limiti solo mentre la sua icona è nella barra dei menu, e può sospendere i controlli se il menu dell’icona non viene aperto da un po’. Attiva l’icona nelle impostazioni dell’app Claude o fai clic destro su di essa per aprirne il menu, e i limiti compariranno qui in pochi minuti.",
         claudeLimitsNoApp: "I limiti del piano arrivano da Claude Code o dall’app Claude, che non è su questo Mac. Nel frattempo, la sessione di 5 ore è stimata dall’attività di Claude Code.",
-        claudeLimitsPrivacy: "Claude Code controlla i limiti del tuo account, incluso l’uso su altri computer, con il proprio accesso, che Vorssaint non legge mai. Non viene inviato alcun prompt. Se non può controllare, vengono usate le percentuali che l’app Claude salva su questo Mac.",
+        claudeLimitsPrivacy: "Claude Code controlla i limiti del tuo account, incluso l’uso su altri computer, con il proprio accesso, che Noctier non legge mai. Non viene inviato alcun prompt. Se non può controllare, vengono usate le percentuali che l’app Claude salva su questo Mac.",
         claudeCodeMissing: "Claude Code non è stato trovato su questo Mac.",
         claudeCodeSignedOut: "Accedi a Claude Code perché possa controllare i limiti del tuo account.",
         claudeCodeOutdated: "Aggiorna Claude Code perché possa controllare i limiti del tuo account.",
         claudeCodeUnreachable: "Claude Code non è riuscito a controllare i limiti del tuo account. Riproverà più tardi.",
+        claudeCodeNoLimits: "Claude Code ha eseguito l’accesso, ma non ha indicato i limiti. Succede finché il traffico non essenziale è disattivato per lui, nelle sue impostazioni o dalla tua organizzazione.",
         openClaude: "Apri Claude",
         getClaude: "Scarica l’app Claude",
         priceUpdates: "Mantieni i prezzi aggiornati",
@@ -1282,7 +1300,7 @@ extension NotchAgentStrings {
         resetsSignIn: "Accedi a Codex con un piano per vedere i ripristini",
         resetsUpdate: "Aggiorna Codex per usare i ripristini qui",
         resetsCheckFailed: "Impossibile controllare i ripristini",
-        resetsHelp: "Un ripristino rinnova insieme i limiti della sessione e della settimana di Codex. Codex controlla i tuoi ripristini con il proprio accesso, che Vorssaint non legge mai.")
+        resetsHelp: "Un ripristino rinnova insieme i limiti della sessione e della settimana di Codex. Codex controlla i tuoi ripristini con il proprio accesso, che Noctier non legge mai.")
 
     static let ru = NotchAgentStrings(
         title: "ИИ-агенты",
@@ -1353,13 +1371,14 @@ extension NotchAgentStrings {
         claudeLimitsTitle: "Лимиты тарифа Claude",
         claudeLimitsCurrentFormat: "Из приложения Claude, обновлено %@",
         claudeLimitsStaleFormat: "Приложение Claude в последний раз проверяло их %@.",
-        claudeLimitsMenuBar: "Claude проверяет лимиты, только пока его значок есть в строке меню. Включите значок в настройках приложения Claude, и лимиты появятся здесь через несколько минут.",
+        claudeLimitsMenuBar: "Claude проверяет лимиты, только пока его значок есть в строке меню, и может приостановить проверку, если меню значка давно не открывали. Включите значок в настройках приложения Claude или нажмите на него правой кнопкой, чтобы открыть меню, и лимиты появятся здесь через несколько минут.",
         claudeLimitsNoApp: "Лимиты тарифа берутся из Claude Code или из приложения Claude, которого нет на этом Mac. Пока лимитов нет, 5-часовая сессия оценивается по активности Claude Code.",
-        claudeLimitsPrivacy: "Claude Code проверяет лимиты аккаунта, включая использование на других компьютерах, через собственный вход, который Vorssaint никогда не читает. Никакие запросы к модели не отправляются. Если проверить не удаётся, используются проценты, которые приложение Claude сохраняет на этом Mac.",
+        claudeLimitsPrivacy: "Claude Code проверяет лимиты аккаунта, включая использование на других компьютерах, через собственный вход, который Noctier никогда не читает. Никакие запросы к модели не отправляются. Если проверить не удаётся, используются проценты, которые приложение Claude сохраняет на этом Mac.",
         claudeCodeMissing: "Claude Code не найден на этом Mac.",
         claudeCodeSignedOut: "Войдите в Claude Code, чтобы он мог проверять лимиты аккаунта.",
         claudeCodeOutdated: "Обновите Claude Code, чтобы он мог проверять лимиты аккаунта.",
         claudeCodeUnreachable: "Claude Code не смог проверить лимиты аккаунта. Он попробует снова позже.",
+        claudeCodeNoLimits: "Вход в Claude Code выполнен, но лимитов он не сообщил. Так бывает, пока для него отключён необязательный трафик: в его настройках или вашей организацией.",
         openClaude: "Открыть Claude",
         getClaude: "Скачать приложение Claude",
         priceUpdates: "Обновлять цены",
@@ -1381,7 +1400,7 @@ extension NotchAgentStrings {
         resetsSignIn: "Войдите в Codex с тарифом, чтобы видеть сбросы",
         resetsUpdate: "Обновите Codex, чтобы использовать сбросы здесь",
         resetsCheckFailed: "Не удалось проверить сбросы",
-        resetsHelp: "Сброс сразу обновляет лимиты сессии и недели Codex. Codex проверяет ваши сбросы через собственный вход, который Vorssaint никогда не читает.")
+        resetsHelp: "Сброс сразу обновляет лимиты сессии и недели Codex. Codex проверяет ваши сбросы через собственный вход, который Noctier никогда не читает.")
 
     static let tr = NotchAgentStrings(
         title: "YZ Ajanları",
@@ -1452,13 +1471,14 @@ extension NotchAgentStrings {
         claudeLimitsTitle: "Claude plan sınırları",
         claudeLimitsCurrentFormat: "Claude uygulamasından okundu, %@ güncellendi",
         claudeLimitsStaleFormat: "Claude uygulaması bunları en son %@ kontrol etti.",
-        claudeLimitsMenuBar: "Claude, sınırları yalnızca simgesi menü çubuğundayken kontrol eder. Simgeyi Claude uygulamasının ayarlarından açtığınızda sınırlar birkaç dakika içinde burada görünür.",
+        claudeLimitsMenuBar: "Claude, sınırları yalnızca simgesi menü çubuğundayken kontrol eder ve simgenin menüsü bir süredir açılmadıysa kontrolü duraklatabilir. Simgeyi Claude uygulamasının ayarlarından açtığınızda veya menüsünü açmak için simgeye sağ tıkladığınızda sınırlar birkaç dakika içinde burada görünür.",
         claudeLimitsNoApp: "Plan sınırları Claude Code’dan ya da bu Mac’te olmayan Claude uygulamasından gelir. O zamana kadar 5 saatlik oturum, Claude Code etkinliğinden tahmin edilir.",
-        claudeLimitsPrivacy: "Claude Code, diğer makinelerdeki kullanım dahil hesap sınırlarınızı Vorssaint’in hiçbir zaman okumadığı kendi oturumuyla kontrol eder. Hiçbir istem gönderilmez. Kontrol edemezse Claude uygulamasının bu Mac’e kaydettiği yüzdeler kullanılır.",
+        claudeLimitsPrivacy: "Claude Code, diğer makinelerdeki kullanım dahil hesap sınırlarınızı Noctier’in hiçbir zaman okumadığı kendi oturumuyla kontrol eder. Hiçbir istem gönderilmez. Kontrol edemezse Claude uygulamasının bu Mac’e kaydettiği yüzdeler kullanılır.",
         claudeCodeMissing: "Claude Code bu Mac’te bulunamadı.",
         claudeCodeSignedOut: "Hesap sınırlarınızı kontrol edebilmesi için Claude Code’da oturum açın.",
         claudeCodeOutdated: "Hesap sınırlarınızı kontrol edebilmesi için Claude Code’u güncelleyin.",
         claudeCodeUnreachable: "Claude Code hesap sınırlarınızı kontrol edemedi. Daha sonra yeniden dener.",
+        claudeCodeNoLimits: "Claude Code’da oturum açık, ancak sınırları bildirmedi. Zorunlu olmayan trafik onun için ayarlarında veya kuruluşunuz tarafından kapatılmışken böyle olur.",
         openClaude: "Claude’u Aç",
         getClaude: "Claude uygulamasını indir",
         priceUpdates: "Fiyatları güncel tut",
@@ -1480,7 +1500,7 @@ extension NotchAgentStrings {
         resetsSignIn: "Sıfırlamaları görmek için Codex’te bir planla oturum açın",
         resetsUpdate: "Sıfırlamaları burada kullanmak için Codex’i güncelleyin",
         resetsCheckFailed: "Sıfırlamalar denetlenemedi",
-        resetsHelp: "Bir sıfırlama, Codex’in oturum ve haftalık sınırlarını tek seferde yeniler. Codex sıfırlamalarınızı kendi oturum açma bilgisiyle denetler. Vorssaint bunu hiçbir zaman okumaz.")
+        resetsHelp: "Bir sıfırlama, Codex’in oturum ve haftalık sınırlarını tek seferde yeniler. Codex sıfırlamalarınızı kendi oturum açma bilgisiyle denetler. Noctier bunu hiçbir zaman okumaz.")
 
     static let ja = NotchAgentStrings(
         title: "AIエージェント",
@@ -1551,13 +1571,14 @@ extension NotchAgentStrings {
         claudeLimitsTitle: "Claudeのプラン上限",
         claudeLimitsCurrentFormat: "Claudeアプリから取得（最終更新：%@）",
         claudeLimitsStaleFormat: "Claudeアプリが最後に確認したのは%@です。",
-        claudeLimitsMenuBar: "Claudeは、アイコンがメニューバーにあるあいだだけ上限を確認します。Claudeアプリの設定でアイコンをオンにすると、数分で上限がここに表示されます。",
+        claudeLimitsMenuBar: "Claudeは、アイコンがメニューバーにあるあいだだけ上限を確認し、アイコンのメニューがしばらく開かれていないと確認を一時停止することがあります。Claudeアプリの設定でアイコンをオンにするか、アイコンを右クリックしてメニューを開くと、数分で上限がここに表示されます。",
         claudeLimitsNoApp: "プラン上限はClaude CodeかClaudeアプリから取得しますが、ClaudeアプリはこのMacにありません。それまでは、5時間のセッションをClaude Codeのアクティビティから推定します。",
-        claudeLimitsPrivacy: "Claude Codeが、ほかのマシンでの使用分も含めたアカウントの上限を、Vorssaintが読み取ることのない自身のサインインで確認します。プロンプトは送信しません。確認できない場合は、ClaudeアプリがこのMacに保存する割合を使います。",
+        claudeLimitsPrivacy: "Claude Codeが、ほかのマシンでの使用分も含めたアカウントの上限を、Noctierが読み取ることのない自身のサインインで確認します。プロンプトは送信しません。確認できない場合は、ClaudeアプリがこのMacに保存する割合を使います。",
         claudeCodeMissing: "このMacにClaude Codeが見つかりません。",
         claudeCodeSignedOut: "アカウントの上限を確認できるよう、Claude Codeにサインインしてください。",
         claudeCodeOutdated: "アカウントの上限を確認できるよう、Claude Codeをアップデートしてください。",
         claudeCodeUnreachable: "Claude Codeがアカウントの上限を確認できませんでした。あとでもう一度試します。",
+        claudeCodeNoLimits: "Claude Codeはサインイン済みですが、上限を返しませんでした。Claude Codeの設定または組織によって必須でない通信がオフになっているあいだは、こうなります。",
         openClaude: "Claudeを開く",
         getClaude: "Claudeアプリを入手",
         priceUpdates: "価格を最新に保つ",
@@ -1579,7 +1600,7 @@ extension NotchAgentStrings {
         resetsSignIn: "リセットを見るには、プランでCodexにサインインしてください",
         resetsUpdate: "ここでリセットを使うにはCodexをアップデートしてください",
         resetsCheckFailed: "リセットを確認できませんでした",
-        resetsHelp: "リセットを使うと、Codexのセッションと週の上限が同時に回復します。Codexは独自のサインイン情報でリセットを確認し、Vorssaintがそれを読み取ることはありません。")
+        resetsHelp: "リセットを使うと、Codexのセッションと週の上限が同時に回復します。Codexは独自のサインイン情報でリセットを確認し、Noctierがそれを読み取ることはありません。")
 
     static let ko = NotchAgentStrings(
         title: "AI 에이전트",
@@ -1650,13 +1671,14 @@ extension NotchAgentStrings {
         claudeLimitsTitle: "Claude 플랜 한도",
         claudeLimitsCurrentFormat: "Claude 앱에서 읽음, %@ 업데이트됨",
         claudeLimitsStaleFormat: "Claude 앱이 %@ 마지막으로 확인했습니다.",
-        claudeLimitsMenuBar: "Claude는 아이콘이 메뉴 막대에 있을 때만 한도를 확인합니다. Claude 앱 설정에서 아이콘을 켜면 몇 분 안에 한도가 여기에 표시됩니다.",
+        claudeLimitsMenuBar: "Claude는 아이콘이 메뉴 막대에 있을 때만 한도를 확인하며, 아이콘 메뉴를 한동안 열지 않으면 확인을 일시 중지할 수 있습니다. Claude 앱 설정에서 아이콘을 켜거나 아이콘을 오른쪽 클릭해 메뉴를 열면 몇 분 안에 한도가 여기에 표시됩니다.",
         claudeLimitsNoApp: "플랜 한도는 Claude Code나 Claude 앱에서 가져오지만 이 Mac에는 Claude 앱이 없습니다. 그동안에는 5시간 세션을 Claude Code 활동으로 추정합니다.",
-        claudeLimitsPrivacy: "Claude Code가 Vorssaint가 읽지 않는 자체 로그인으로 다른 기기의 사용량을 포함한 계정 한도를 확인합니다. 프롬프트는 전송하지 않습니다. 확인할 수 없으면 Claude 앱이 이 Mac에 저장하는 비율을 사용합니다.",
+        claudeLimitsPrivacy: "Claude Code가 Noctier가 읽지 않는 자체 로그인으로 다른 기기의 사용량을 포함한 계정 한도를 확인합니다. 프롬프트는 전송하지 않습니다. 확인할 수 없으면 Claude 앱이 이 Mac에 저장하는 비율을 사용합니다.",
         claudeCodeMissing: "이 Mac에서 Claude Code를 찾을 수 없습니다.",
         claudeCodeSignedOut: "계정 한도를 확인할 수 있도록 Claude Code에 로그인하세요.",
         claudeCodeOutdated: "계정 한도를 확인할 수 있도록 Claude Code를 업데이트하세요.",
         claudeCodeUnreachable: "Claude Code가 계정 한도를 확인하지 못했습니다. 나중에 다시 시도합니다.",
+        claudeCodeNoLimits: "Claude Code에 로그인되어 있지만 한도를 알려 주지 않았습니다. Claude Code 설정이나 조직에서 필수가 아닌 트래픽을 꺼 둔 동안에는 이렇게 됩니다.",
         openClaude: "Claude 열기",
         getClaude: "Claude 앱 받기",
         priceUpdates: "가격을 최신으로 유지",
@@ -1678,7 +1700,7 @@ extension NotchAgentStrings {
         resetsSignIn: "초기화를 보려면 플랜으로 Codex에 로그인하세요",
         resetsUpdate: "여기서 초기화를 사용하려면 Codex를 업데이트하세요",
         resetsCheckFailed: "초기화를 확인할 수 없습니다",
-        resetsHelp: "초기화를 사용하면 Codex의 세션 및 주간 한도가 한 번에 갱신됩니다. Codex는 자체 로그인으로 초기화를 확인하며, Vorssaint는 이를 읽지 않습니다.")
+        resetsHelp: "초기화를 사용하면 Codex의 세션 및 주간 한도가 한 번에 갱신됩니다. Codex는 자체 로그인으로 초기화를 확인하며, Noctier는 이를 읽지 않습니다.")
 
     static let zhHans = NotchAgentStrings(
         title: "AI 智能体",
@@ -1749,13 +1771,14 @@ extension NotchAgentStrings {
         claudeLimitsTitle: "Claude 套餐额度",
         claudeLimitsCurrentFormat: "读取自 Claude App，上次更新：%@",
         claudeLimitsStaleFormat: "Claude App 上次检查是%@。",
-        claudeLimitsMenuBar: "只有当 Claude 的图标在菜单栏中时，它才会检查额度。在 Claude App 的设置中打开图标，几分钟内额度就会显示在这里。",
+        claudeLimitsMenuBar: "只有当 Claude 的图标在菜单栏中时，它才会检查额度；如果图标的菜单有一段时间没有打开，它可能会暂停检查。在 Claude App 的设置中打开图标，或右键点按图标打开其菜单，几分钟内额度就会显示在这里。",
         claudeLimitsNoApp: "套餐额度来自 Claude Code 或 Claude App，但这台 Mac 上没有安装 Claude App。在此之前，5 小时会话根据 Claude Code 的活动估算。",
-        claudeLimitsPrivacy: "Claude Code 使用自己的登录信息检查账户额度，包括其他设备上的使用量，Vorssaint 从不读取这些登录信息。不发送任何提示词。无法检查时，使用 Claude App 在这台 Mac 上保存的百分比。",
+        claudeLimitsPrivacy: "Claude Code 使用自己的登录信息检查账户额度，包括其他设备上的使用量，Noctier 从不读取这些登录信息。不发送任何提示词。无法检查时，使用 Claude App 在这台 Mac 上保存的百分比。",
         claudeCodeMissing: "在这台 Mac 上找不到 Claude Code。",
         claudeCodeSignedOut: "请登录 Claude Code，以便它检查账户额度。",
         claudeCodeOutdated: "请更新 Claude Code，以便它检查账户额度。",
         claudeCodeUnreachable: "Claude Code 无法检查账户额度，稍后会再试。",
+        claudeCodeNoLimits: "Claude Code 已登录，但没有返回额度。在它的设置中或由你的组织关闭了非必要流量时，就会这样。",
         openClaude: "打开 Claude",
         getClaude: "获取 Claude App",
         priceUpdates: "保持价格最新",
@@ -1777,7 +1800,7 @@ extension NotchAgentStrings {
         resetsSignIn: "使用套餐登录 Codex 后即可查看重置",
         resetsUpdate: "请更新 Codex 以在此使用重置",
         resetsCheckFailed: "无法检查重置",
-        resetsHelp: "一次重置会同时恢复 Codex 的会话额度和每周额度。Codex 用自己的登录信息检查你的重置，Vorssaint 从不读取这些信息。")
+        resetsHelp: "一次重置会同时恢复 Codex 的会话额度和每周额度。Codex 用自己的登录信息检查你的重置，Noctier 从不读取这些信息。")
 
     static let zhTW = NotchAgentStrings(
         title: "AI 代理",
@@ -1848,13 +1871,14 @@ extension NotchAgentStrings {
         claudeLimitsTitle: "Claude 方案額度",
         claudeLimitsCurrentFormat: "讀取自 Claude App，上次更新：%@",
         claudeLimitsStaleFormat: "Claude App 上次檢查是%@。",
-        claudeLimitsMenuBar: "只有當 Claude 的圖像在選單列中時，它才會檢查額度。在 Claude App 的設定中開啟圖像，幾分鐘內額度就會顯示在這裡。",
+        claudeLimitsMenuBar: "只有當 Claude 的圖像在選單列中時，它才會檢查額度；如果圖像的選單有一段時間沒有打開，它可能會暫停檢查。在 Claude App 的設定中開啟圖像，或按右鍵點按圖像來打開選單，幾分鐘內額度就會顯示在這裡。",
         claudeLimitsNoApp: "方案額度來自 Claude Code 或 Claude App，但這台 Mac 上沒有安裝 Claude App。在此之前，5 小時工作階段會依 Claude Code 的活動估算。",
-        claudeLimitsPrivacy: "Claude Code 使用自己的登入資訊檢查帳戶額度，包含其他裝置上的使用量，Vorssaint 從不讀取這些登入資訊。不會傳送任何提示詞。無法檢查時，會使用 Claude App 在這台 Mac 上儲存的百分比。",
+        claudeLimitsPrivacy: "Claude Code 使用自己的登入資訊檢查帳戶額度，包含其他裝置上的使用量，Noctier 從不讀取這些登入資訊。不會傳送任何提示詞。無法檢查時，會使用 Claude App 在這台 Mac 上儲存的百分比。",
         claudeCodeMissing: "在這台 Mac 上找不到 Claude Code。",
         claudeCodeSignedOut: "請登入 Claude Code，讓它檢查帳戶額度。",
         claudeCodeOutdated: "請更新 Claude Code，讓它檢查帳戶額度。",
         claudeCodeUnreachable: "Claude Code 無法檢查帳戶額度，稍後會再試一次。",
+        claudeCodeNoLimits: "Claude Code 已登入，但沒有回傳額度。在它的設定中或由你的組織關閉了非必要流量時，就會這樣。",
         openClaude: "打開 Claude",
         getClaude: "取得 Claude App",
         priceUpdates: "保持價格最新",
@@ -1876,7 +1900,7 @@ extension NotchAgentStrings {
         resetsSignIn: "使用方案登入 Codex 後即可查看重設",
         resetsUpdate: "請更新 Codex 以在此使用重設",
         resetsCheckFailed: "無法檢查重設",
-        resetsHelp: "一次重設會同時恢復 Codex 的工作階段額度和每週額度。Codex 用自己的登入資訊檢查你的重設，Vorssaint 從不讀取這些資訊。")
+        resetsHelp: "一次重設會同時恢復 Codex 的工作階段額度和每週額度。Codex 用自己的登入資訊檢查你的重設，Noctier 從不讀取這些資訊。")
 
     static let zhHK = NotchAgentStrings(
         title: "AI 代理",
@@ -1947,13 +1971,14 @@ extension NotchAgentStrings {
         claudeLimitsTitle: "Claude 計劃額度",
         claudeLimitsCurrentFormat: "讀取自 Claude App，上次更新：%@",
         claudeLimitsStaleFormat: "Claude App 上次檢查是%@。",
-        claudeLimitsMenuBar: "只有當 Claude 的圖示在選單列中時，它才會檢查額度。在 Claude App 的設定中開啟圖示，幾分鐘內額度就會顯示在這裡。",
+        claudeLimitsMenuBar: "只有當 Claude 的圖示在選單列中時，它才會檢查額度；如果圖示的選單有一段時間沒有打開，它可能會暫停檢查。在 Claude App 的設定中開啟圖示，或按右鍵點按圖示來打開選單，幾分鐘內額度就會顯示在這裡。",
         claudeLimitsNoApp: "計劃額度來自 Claude Code 或 Claude App，但這部 Mac 上沒有安裝 Claude App。在此之前，5 小時工作階段會按 Claude Code 的活動估算。",
-        claudeLimitsPrivacy: "Claude Code 使用自己的登入資料檢查帳戶額度，包括其他裝置上的用量，Vorssaint 從不讀取這些登入資料。不會傳送任何提示詞。無法檢查時，會使用 Claude App 在這部 Mac 上儲存的百分比。",
+        claudeLimitsPrivacy: "Claude Code 使用自己的登入資料檢查帳戶額度，包括其他裝置上的用量，Noctier 從不讀取這些登入資料。不會傳送任何提示詞。無法檢查時，會使用 Claude App 在這部 Mac 上儲存的百分比。",
         claudeCodeMissing: "在這部 Mac 上找不到 Claude Code。",
         claudeCodeSignedOut: "請登入 Claude Code，讓它檢查帳戶額度。",
         claudeCodeOutdated: "請更新 Claude Code，讓它檢查帳戶額度。",
         claudeCodeUnreachable: "Claude Code 無法檢查帳戶額度，稍後會再試一次。",
+        claudeCodeNoLimits: "Claude Code 已登入，但沒有回傳額度。在它的設定中或由你的機構關閉了非必要流量時，就會這樣。",
         openClaude: "打開 Claude",
         getClaude: "取得 Claude App",
         priceUpdates: "保持價格最新",
@@ -1975,5 +2000,5 @@ extension NotchAgentStrings {
         resetsSignIn: "使用計劃登入 Codex 後即可查看重設",
         resetsUpdate: "請更新 Codex 以在此使用重設",
         resetsCheckFailed: "無法檢查重設",
-        resetsHelp: "一次重設會同時恢復 Codex 的工作階段額度和每週額度。Codex 用自己的登入資料檢查你的重設，Vorssaint 從不讀取這些資料。")
+        resetsHelp: "一次重設會同時恢復 Codex 的工作階段額度和每週額度。Codex 用自己的登入資料檢查你的重設，Noctier 從不讀取這些資料。")
 }

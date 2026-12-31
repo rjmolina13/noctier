@@ -199,13 +199,23 @@ enum MenuBarSegment {
     case largeSymbol(String)
     case metricBlock(label: String, value: String, minimumValue: String, style: MenuBarBlockStyle,
                      pressure: MemoryPressure?, warning: BatteryWarning = .none)
+    case cleanMetricBlock(label: String?, value: String, minimumValue: String, style: MenuBarBlockStyle,
+                          pressure: MemoryPressure?, warning: BatteryWarning = .none)
     case usageBarBlock(label: String, fraction: Double?, style: MenuBarBlockStyle, pressure: MemoryPressure?)
     case networkBlock(down: String, up: String, style: MenuBarBlockStyle)
     case diskActivityBlock(read: String, write: String, style: MenuBarBlockStyle)
+    case verticalLabelRateBlock(label: String?, top: String, bottom: String, style: MenuBarBlockStyle)
     case batteryBlock(percent: Int, isCharging: Bool, externalConnected: Bool,
                       warning: BatteryWarning = .none, style: MenuBarBlockStyle)
+    case batteryPillBlock(percent: Int, isCharging: Bool, externalConnected: Bool,
+                          warning: BatteryWarning = .none, style: MenuBarBlockStyle)
+    case batteryIconOnlyBlock(percent: Int, isCharging: Bool, externalConnected: Bool,
+                              warning: BatteryWarning = .none, style: MenuBarBlockStyle)
+    case dividerBlock(single: Bool)
     case dot(MemoryPressure)
+    case blockSpacer(CGFloat)
     case separator
+    indirect case verticalOffset(CGFloat, MenuBarSegment)
 }
 
 enum MenuBarBlockStyle {
@@ -252,7 +262,15 @@ enum MenuBarRenderer {
     static func lines(for snapshot: SystemSnapshot,
                       metrics: [MenuBarMetric],
                       allowStacked: Bool = true) -> [[MenuBarSegment]] {
-        let denseSegments = blockSegments(for: snapshot, metrics: metrics, style: .dense)
+        let customEnabled = MenuBarCustomStatsSupport.isEnabled()
+        let elementConfigs = MenuBarCustomStatsSupport.configs()
+        let denseSegments = (customEnabled || !elementConfigs.isEmpty)
+            ? customBlockSegments(for: snapshot,
+                                  metrics: metrics,
+                                  style: .dense,
+                                  customStatsEnabled: customEnabled,
+                                  elementConfigs: elementConfigs)
+            : blockSegments(for: snapshot, metrics: metrics, style: .dense)
         return denseSegments.isEmpty ? [] : [denseSegments]
     }
 
@@ -298,8 +316,15 @@ enum MenuBarRenderer {
         rateBlockWidth(candidates: rateBlockReservedLines, style: style)
     }
 
-    static func usageBarSize(style: MenuBarBlockStyle, showsPressure: Bool) -> CGSize {
-        let baseWidth: CGFloat = style == .readable ? 21 : 19
+    static func usageBarSize(style: MenuBarBlockStyle,
+                             showsPressure: Bool,
+                             spacing: MenuBarMetricSpacing = .current) -> CGSize {
+        let baseWidth: CGFloat
+        if style == .readable {
+            baseWidth = 21
+        } else {
+            baseWidth = spacing == .compact ? 17 : 19
+        }
         return CGSize(width: baseWidth + (showsPressure ? 7 : 0),
                       height: style == .readable ? 22 : 20)
     }
@@ -575,16 +600,26 @@ enum MenuBarRenderer {
                 }
             case .connectedDevices:
                 let count = snapshot.connectedDevices.count
+                guard count > 0 else { break }
                 groups.append([.metricBlock(label: FeatureStrings.connectedDevices(L10n.shared.language).menuBarLabel,
                                             value: "\(count)",
                                             minimumValue: "99",
                                             style: style,
                                             pressure: nil)])
             case .power:
-                if let watts = snapshot.power?.systemWatts {
+                if let power = snapshot.power,
+                   let value = MenuBarCustomStatsSupport.powerMenuBarValue(
+                    systemWatts: power.systemWatts,
+                    adapterWatts: power.adapterWatts,
+                    batteryWatts: power.batteryWatts,
+                    isCharging: power.isCharging,
+                    externalConnected: power.externalConnected,
+                    hasBattery: power.hasBattery,
+                    style: .powerSigned
+                   ) {
                     groups.append([.metricBlock(label: "PWR",
-                                                value: MetricFormat.wattsCompact(watts),
-                                                minimumValue: "99W",
+                                                value: value,
+                                                minimumValue: "-99W",
                                                 style: style,
                                                 pressure: nil)])
                 }
@@ -616,8 +651,14 @@ enum MenuBarRenderer {
         }
         if let temperature {
             if !segments.isEmpty {
-                segments.append(.text(MenuBarSpacingSupport.blockGlue(readableStyle: style == .readable,
-                                                                      spacing: MenuBarMetricSpacing.current)))
+                let spacing = MenuBarMetricSpacing.current
+                if let width = MenuBarSpacingSupport.blockSpacerWidth(readableStyle: style == .readable,
+                                                                      spacing: spacing) {
+                    segments.append(.blockSpacer(width))
+                } else {
+                    segments.append(.text(MenuBarSpacingSupport.blockGlue(readableStyle: style == .readable,
+                                                                          spacing: spacing)))
+                }
             }
             segments.append(.metricBlock(label: temperatureLabel(label),
                                          value: temperature,
@@ -701,12 +742,475 @@ enum MenuBarRenderer {
     }
 
     private static func blockJoined(_ groups: [[MenuBarSegment]], style: MenuBarBlockStyle) -> [MenuBarSegment] {
-        let glue = MenuBarSpacingSupport.blockGlue(readableStyle: style == .readable,
-                                                   spacing: MenuBarMetricSpacing.current)
+        let spacing = MenuBarMetricSpacing.current
+        let glueSegment: MenuBarSegment
+        if let width = MenuBarSpacingSupport.blockSpacerWidth(readableStyle: style == .readable, spacing: spacing) {
+            glueSegment = .blockSpacer(width)
+        } else {
+            glueSegment = .text(MenuBarSpacingSupport.blockGlue(readableStyle: style == .readable, spacing: spacing))
+        }
         var segments: [MenuBarSegment] = []
         for group in groups {
-            if !segments.isEmpty { segments.append(.text(glue)) }
+            if !segments.isEmpty { segments.append(glueSegment) }
             segments.append(contentsOf: group)
+        }
+        return segments
+    }
+
+    private struct CustomSegmentGroup {
+        let segments: [MenuBarSegment]
+        let dividerBefore: MenuBarDividerStyle
+        let trailingGap: CGFloat?
+    }
+
+    /// Renders menu bar metrics with per-element styles, custom labels,
+    /// vertical-label rate stacks, filled battery pill, dividers, and exact
+    /// global or per-element spacing.
+    private static func customBlockSegments(for snapshot: SystemSnapshot,
+                                            metrics: [MenuBarMetric],
+                                            style: MenuBarBlockStyle,
+                                            customStatsEnabled: Bool,
+                                            elementConfigs: [String: MenuBarElementConfig]) -> [MenuBarSegment] {
+        var groups: [CustomSegmentGroup] = []
+        let appearance = MenuBarMetricAppearance.current
+        let combineTemperatures = appearance.allowsCombinedTemperatures
+            && UserDefaults.standard.bool(forKey: DefaultsKey.menuBarCombineTemperatures)
+        let enabled = Set(metrics)
+        var renderedCPU = false
+        var renderedGPU = false
+        var renderedBattery = false
+
+        func metricSegment(label: String?,
+                           value: String,
+                           minimumValue: String,
+                           pressure: MemoryPressure?,
+                           warning: BatteryWarning = .none) -> MenuBarSegment {
+            if customStatsEnabled || label == nil {
+                return .cleanMetricBlock(label: label,
+                                         value: value,
+                                         minimumValue: minimumValue,
+                                         style: style,
+                                         pressure: pressure,
+                                         warning: warning)
+            }
+            return .metricBlock(label: label ?? "",
+                                value: value,
+                                minimumValue: minimumValue,
+                                style: style,
+                                pressure: pressure,
+                                warning: warning)
+        }
+
+        for metric in metrics {
+            let config = elementConfigs[metric.rawValue] ?? MenuBarElementConfig()
+            let elementStyle = MenuBarCustomStatsSupport.effectiveStyle(
+                for: metric.rawValue,
+                customStatsEnabled: customStatsEnabled,
+                globalAppearance: appearance,
+                config: config
+            )
+            let divider = config.dividerBefore ?? .none
+            let trailingGap = config.trailingGap.map { CGFloat($0) }
+            let elementYOffset = config.verticalOffset.map { CGFloat($0) } ?? 0
+
+            func appendGroup(_ segs: [MenuBarSegment]) {
+                guard !segs.isEmpty else { return }
+                let shifted = elementYOffset == 0 ? segs : segs.map { MenuBarSegment.verticalOffset(elementYOffset, $0) }
+                groups.append(CustomSegmentGroup(segments: shifted,
+                                                 dividerBefore: divider,
+                                                 trailingGap: trailingGap))
+            }
+
+            switch metric {
+            case .cpu, .cpuTemperature:
+                let label = MenuBarCustomStatsSupport.resolvedLabel(for: "cpu",
+                                                                    fallback: "CPU",
+                                                                    customStatsEnabled: customStatsEnabled,
+                                                                    config: elementConfigs["cpu"] ?? MenuBarElementConfig())
+                if combineTemperatures {
+                    guard !renderedCPU else { break }
+                    renderedCPU = true
+                    let cpuConfig = elementConfigs["cpu"] ?? MenuBarElementConfig()
+                    let cpuStyle = MenuBarCustomStatsSupport.effectiveStyle(
+                        for: "cpu", customStatsEnabled: customStatsEnabled,
+                        globalAppearance: appearance, config: cpuConfig
+                    )
+                    let usageFraction = enabled.contains(.cpu) ? snapshot.cpuUsage : nil
+                    let usage = usageFraction.map(percent)
+                    let temperature = enabled.contains(.cpuTemperature) ? snapshot.cpuTemperature.map(temperatureCompact) : nil
+                    if cpuStyle == .verticalBar {
+                        appendGroup(usageAndTemperatureSegments(label: label ?? "CPU",
+                                                                fraction: usageFraction,
+                                                                temperature: temperature,
+                                                                style: style))
+                    } else if let value = combinedComponentValue(primary: usage, temperature: temperature) {
+                        let resolvedLabel = label.map {
+                            combinedComponentLabel($0, hasPrimary: usage != nil, hasTemperature: temperature != nil)
+                        }
+                        appendGroup([metricSegment(label: resolvedLabel,
+                                                   value: value,
+                                                   minimumValue: minimumCombinedValue(primary: usage != nil,
+                                                                                      temperature: temperature != nil),
+                                                   pressure: nil)])
+                    }
+                    break
+                }
+                guard metric == .cpu else {
+                    if let temperature = snapshot.cpuTemperature {
+                        let tempLabel = MenuBarCustomStatsSupport.resolvedLabel(
+                            for: metric.rawValue,
+                            fallback: temperatureLabel("CPU"),
+                            customStatsEnabled: customStatsEnabled,
+                            config: config
+                        )
+                        appendGroup([metricSegment(label: tempLabel,
+                                                   value: temperatureCompact(temperature),
+                                                   minimumValue: "999°",
+                                                   pressure: nil)])
+                    }
+                    break
+                }
+                if let usage = snapshot.cpuUsage {
+                    if elementStyle == .verticalBar {
+                        appendGroup([.usageBarBlock(label: label ?? "CPU",
+                                                    fraction: usage,
+                                                    style: style,
+                                                    pressure: nil)])
+                    } else {
+                        appendGroup([metricSegment(label: label,
+                                                   value: percent(usage),
+                                                   minimumValue: "100%",
+                                                   pressure: nil)])
+                    }
+                }
+            case .gpu, .gpuTemperature:
+                let label = MenuBarCustomStatsSupport.resolvedLabel(for: "gpu",
+                                                                    fallback: "GPU",
+                                                                    customStatsEnabled: customStatsEnabled,
+                                                                    config: elementConfigs["gpu"] ?? MenuBarElementConfig())
+                if combineTemperatures {
+                    guard !renderedGPU else { break }
+                    renderedGPU = true
+                    let gpuConfig = elementConfigs["gpu"] ?? MenuBarElementConfig()
+                    let gpuStyle = MenuBarCustomStatsSupport.effectiveStyle(
+                        for: "gpu", customStatsEnabled: customStatsEnabled,
+                        globalAppearance: appearance, config: gpuConfig
+                    )
+                    let usageFraction = enabled.contains(.gpu) ? snapshot.gpuUsage : nil
+                    let usage = usageFraction.map(percent)
+                    let temperature = enabled.contains(.gpuTemperature) ? snapshot.gpuTemperature.map(temperatureCompact) : nil
+                    if gpuStyle == .verticalBar {
+                        appendGroup(usageAndTemperatureSegments(label: label ?? "GPU",
+                                                                fraction: usageFraction,
+                                                                temperature: temperature,
+                                                                style: style))
+                    } else if let value = combinedComponentValue(primary: usage, temperature: temperature) {
+                        let resolvedLabel = label.map {
+                            combinedComponentLabel($0, hasPrimary: usage != nil, hasTemperature: temperature != nil)
+                        }
+                        appendGroup([metricSegment(label: resolvedLabel,
+                                                   value: value,
+                                                   minimumValue: minimumCombinedValue(primary: usage != nil,
+                                                                                      temperature: temperature != nil),
+                                                   pressure: nil)])
+                    }
+                    break
+                }
+                guard metric == .gpu else {
+                    if let temperature = snapshot.gpuTemperature {
+                        let tempLabel = MenuBarCustomStatsSupport.resolvedLabel(
+                            for: metric.rawValue,
+                            fallback: temperatureLabel("GPU"),
+                            customStatsEnabled: customStatsEnabled,
+                            config: config
+                        )
+                        appendGroup([metricSegment(label: tempLabel,
+                                                   value: temperatureCompact(temperature),
+                                                   minimumValue: "999°",
+                                                   pressure: nil)])
+                    }
+                    break
+                }
+                if let usage = snapshot.gpuUsage {
+                    if elementStyle == .verticalBar {
+                        appendGroup([.usageBarBlock(label: label ?? "GPU",
+                                                    fraction: usage,
+                                                    style: style,
+                                                    pressure: nil)])
+                    } else {
+                        appendGroup([metricSegment(label: label,
+                                                   value: percent(usage),
+                                                   minimumValue: "100%",
+                                                   pressure: nil)])
+                    }
+                }
+            case .memory:
+                let memoryStyle = MemoryMenuBarStyle.current
+                let memoryValue = MonitorMemoryMetric.current.value(in: snapshot)
+                let label = MenuBarCustomStatsSupport.resolvedLabel(for: "memory",
+                                                                    fallback: customStatsEnabled ? "MEM" : "RAM",
+                                                                    customStatsEnabled: customStatsEnabled,
+                                                                    config: config)
+                if elementStyle == .verticalBar {
+                    appendGroup([.usageBarBlock(label: label ?? (customStatsEnabled ? "MEM" : "RAM"),
+                                                fraction: MenuBarUsageBarSupport.memoryFraction(used: memoryValue,
+                                                                                                total: snapshot.memoryTotal),
+                                                style: style,
+                                                pressure: memoryStyle.showsDot ? snapshot.memoryPressure : nil)])
+                } else {
+                    let value = memoryStyle.showsPercent
+                        ? MetricFormat.menuBarMemoryPercent(used: memoryValue, total: snapshot.memoryTotal)
+                        : ""
+                    appendGroup([metricSegment(label: label,
+                                               value: value,
+                                               minimumValue: memoryStyle.showsPercent ? "100%" : "",
+                                               pressure: memoryStyle.showsDot ? snapshot.memoryPressure : nil)])
+                }
+            case .network:
+                if let down = snapshot.netDownBytesPerSec, let up = snapshot.netUpBytesPerSec {
+                    let uploadFirst = UserDefaults.standard.bool(forKey: DefaultsKey.menuBarNetworkUploadFirst)
+                    switch elementStyle {
+                    case .verticalLabelRates:
+                        let top = MetricFormat.networkRateMenuBar(uploadFirst ? up : down)
+                        let bottom = MetricFormat.networkRateMenuBar(uploadFirst ? down : up)
+                        let label = MenuBarCustomStatsSupport.resolvedLabel(for: "network",
+                                                                            fallback: "NET",
+                                                                            customStatsEnabled: customStatsEnabled,
+                                                                            config: config)
+                        appendGroup([.verticalLabelRateBlock(label: label, top: top, bottom: bottom, style: style)])
+                    case .ratesOnly:
+                        let top = MetricFormat.networkRateMenuBar(uploadFirst ? up : down)
+                        let bottom = MetricFormat.networkRateMenuBar(uploadFirst ? down : up)
+                        appendGroup([.verticalLabelRateBlock(label: nil, top: top, bottom: bottom, style: style)])
+                    default:
+                        appendGroup([.networkBlock(down: MetricFormat.networkRateCompact(down),
+                                                   up: MetricFormat.networkRateCompact(up),
+                                                   style: style)])
+                    }
+                }
+            case .diskUsage:
+                if let disk = primaryDisk(from: snapshot.disk) {
+                    let diskStyle = DiskMenuBarStyle.current
+                    let label = MenuBarCustomStatsSupport.resolvedLabel(for: "diskUsage",
+                                                                        fallback: "DSK",
+                                                                        customStatsEnabled: customStatsEnabled,
+                                                                        config: config)
+                    if elementStyle == .verticalBar && diskStyle.showsPercentage {
+                        appendGroup([.usageBarBlock(label: label ?? "DSK",
+                                                    fraction: disk.usedFraction,
+                                                    style: style,
+                                                    pressure: nil)])
+                    } else {
+                        appendGroup([metricSegment(label: label,
+                                                   value: diskStyle.value(for: disk),
+                                                   minimumValue: diskStyle.minimumValue,
+                                                   pressure: nil)])
+                    }
+                }
+            case .diskActivity:
+                if let activity = diskActivity(from: snapshot.disk) {
+                    switch elementStyle {
+                    case .verticalLabelRates:
+                        let label = MenuBarCustomStatsSupport.resolvedLabel(for: "diskActivity",
+                                                                            fallback: "SSD",
+                                                                            customStatsEnabled: customStatsEnabled,
+                                                                            config: config)
+                        appendGroup([.verticalLabelRateBlock(label: label,
+                                                             top: MetricFormat.bytesPerSecMenuBar(activity.read),
+                                                             bottom: MetricFormat.bytesPerSecMenuBar(activity.write),
+                                                             style: style)])
+                    case .ratesOnly:
+                        appendGroup([.verticalLabelRateBlock(label: nil,
+                                                             top: MetricFormat.bytesPerSecMenuBar(activity.read),
+                                                             bottom: MetricFormat.bytesPerSecMenuBar(activity.write),
+                                                             style: style)])
+                    default:
+                        appendGroup([.diskActivityBlock(read: MetricFormat.bytesPerSecCompact(activity.read),
+                                                        write: MetricFormat.bytesPerSecCompact(activity.write),
+                                                        style: style)])
+                    }
+                }
+            case .battery, .batteryTemperature:
+                let batConfig = elementConfigs["battery"] ?? MenuBarElementConfig()
+                let batStyle = MenuBarCustomStatsSupport.effectiveStyle(
+                    for: "battery", customStatsEnabled: customStatsEnabled,
+                    globalAppearance: appearance, config: batConfig
+                )
+                let batLabel = MenuBarCustomStatsSupport.resolvedLabel(for: "battery",
+                                                                       fallback: "BAT",
+                                                                       customStatsEnabled: customStatsEnabled,
+                                                                       config: batConfig)
+                let batDivider = batConfig.dividerBefore ?? .none
+                let batGap = batConfig.trailingGap.map { CGFloat($0) }
+
+                func batteryChargeSegment(_ percent: Int) -> MenuBarSegment {
+                    let charging = snapshot.power?.isCharging ?? false
+                    let external = snapshot.power?.externalConnected ?? false
+                    let warning = batteryWarning(for: snapshot.power)
+                    switch batStyle {
+                    case .batteryPill:
+                        return .batteryPillBlock(percent: percent, isCharging: charging,
+                                                 externalConnected: external, warning: warning, style: style)
+                    case .batteryIconOnly:
+                        return .batteryIconOnlyBlock(percent: percent, isCharging: charging,
+                                                     externalConnected: external, warning: warning, style: style)
+                    case .batteryPercentOnly:
+                        return .cleanMetricBlock(label: nil,
+                                                 value: "\(max(0, min(100, percent)))%",
+                                                 minimumValue: "100%",
+                                                 style: style,
+                                                 pressure: nil,
+                                                 warning: warning)
+                    case .stacked:
+                        return metricSegment(label: batLabel,
+                                             value: "\(max(0, min(100, percent)))%",
+                                             minimumValue: "100%",
+                                             pressure: nil,
+                                             warning: warning)
+                    default:
+                        return .batteryBlock(percent: percent, isCharging: charging,
+                                             externalConnected: external, warning: warning, style: style)
+                    }
+                }
+
+                if combineTemperatures {
+                    guard !renderedBattery else { break }
+                    renderedBattery = true
+                    let charge = enabled.contains(.battery)
+                        ? snapshot.power?.chargePercent.map { "\(max(0, min(100, $0)))%" }
+                        : nil
+                    let temperature = enabled.contains(.batteryTemperature)
+                        ? snapshot.batteryTemperature.map(temperatureCompact)
+                        : nil
+                    if charge != nil, temperature != nil,
+                       let value = combinedComponentValue(primary: charge, temperature: temperature) {
+                        groups.append(CustomSegmentGroup(
+                            segments: [metricSegment(label: batLabel,
+                                                     value: value,
+                                                     minimumValue: "100% 999°",
+                                                     pressure: nil,
+                                                     warning: batteryWarning(for: snapshot.power))],
+                            dividerBefore: batDivider,
+                            trailingGap: batGap
+                        ))
+                    } else if let chargePercent = enabled.contains(.battery) ? snapshot.power?.chargePercent : nil {
+                        groups.append(CustomSegmentGroup(
+                            segments: [batteryChargeSegment(chargePercent)],
+                            dividerBefore: batDivider,
+                            trailingGap: batGap
+                        ))
+                    } else if let temperature {
+                        appendGroup([metricSegment(label: temperatureLabel("BAT"),
+                                                   value: temperature,
+                                                   minimumValue: "999°",
+                                                   pressure: nil)])
+                    }
+                    break
+                }
+                guard metric == .battery else {
+                    if let temperature = snapshot.batteryTemperature {
+                        let tempLabel = MenuBarCustomStatsSupport.resolvedLabel(
+                            for: metric.rawValue,
+                            fallback: temperatureLabel("BAT"),
+                            customStatsEnabled: customStatsEnabled,
+                            config: config
+                        )
+                        appendGroup([metricSegment(label: tempLabel,
+                                                   value: temperatureCompact(temperature),
+                                                   minimumValue: "999°",
+                                                   pressure: nil)])
+                    }
+                    break
+                }
+                if let charge = snapshot.power?.chargePercent {
+                    appendGroup([batteryChargeSegment(charge)])
+                }
+            case .batteryTime:
+                let label = MenuBarCustomStatsSupport.resolvedLabel(for: "batteryTime",
+                                                                    fallback: "BAT",
+                                                                    customStatsEnabled: customStatsEnabled,
+                                                                    config: config)
+                if let power = snapshot.power,
+                   let seconds = power.timeRemainingSeconds,
+                   let value = BatteryTimeSupport.formatted(seconds: seconds) {
+                    appendGroup([metricSegment(label: label, value: value, minimumValue: "99h 59m", pressure: nil)])
+                } else if let power = snapshot.power,
+                          power.hasBattery, !power.externalConnected, !power.isCharging {
+                    appendGroup([metricSegment(label: label, value: "...", minimumValue: "99h 59m", pressure: nil)])
+                }
+            case .peripheralBattery:
+                if let metricValue = PeripheralBatterySupport.menuBarMetric(for: snapshot.peripheralBatteries) {
+                    let label = MenuBarCustomStatsSupport.resolvedLabel(for: "peripheralBattery",
+                                                                        fallback: metricValue.label,
+                                                                        customStatsEnabled: customStatsEnabled,
+                                                                        config: config)
+                    appendGroup([metricSegment(label: label, value: metricValue.value, minimumValue: "100%+9", pressure: nil)])
+                }
+            case .connectedDevices:
+                let count = snapshot.connectedDevices.count
+                guard count > 0 else { break }
+                let label = MenuBarCustomStatsSupport.resolvedLabel(
+                    for: "connectedDevices",
+                    fallback: FeatureStrings.connectedDevices(L10n.shared.language).menuBarLabel,
+                    customStatsEnabled: customStatsEnabled,
+                    config: config
+                )
+                appendGroup([metricSegment(label: label, value: "\(count)", minimumValue: "99", pressure: nil)])
+            case .power:
+                if let power = snapshot.power,
+                   let value = MenuBarCustomStatsSupport.powerMenuBarValue(
+                    systemWatts: power.systemWatts,
+                    adapterWatts: power.adapterWatts,
+                    batteryWatts: power.batteryWatts,
+                    isCharging: power.isCharging,
+                    externalConnected: power.externalConnected,
+                    hasBattery: power.hasBattery,
+                    style: elementStyle
+                   ) {
+                    let label = MenuBarCustomStatsSupport.resolvedLabel(for: "power",
+                                                                        fallback: "PWR",
+                                                                        customStatsEnabled: customStatsEnabled,
+                                                                        config: config)
+                    appendGroup([metricSegment(label: label, value: value, minimumValue: "-99W", pressure: nil)])
+                }
+            case .fanSpeed:
+                if let value = FanControlPolicy.menuBarValue(for: snapshot.fanSpeeds) {
+                    let minimumValue = Array(repeating: "20000", count: snapshot.fanSpeeds.count)
+                        .joined(separator: "/")
+                    let label = MenuBarCustomStatsSupport.resolvedLabel(for: "fanSpeed",
+                                                                        fallback: "RPM",
+                                                                        customStatsEnabled: customStatsEnabled,
+                                                                        config: config)
+                    appendGroup([metricSegment(label: label, value: value, minimumValue: minimumValue, pressure: nil)])
+                }
+            }
+        }
+
+        let spacing = MenuBarMetricSpacing.current
+        let defaultGlue: MenuBarSegment
+        if let width = MenuBarSpacingSupport.blockSpacerWidth(readableStyle: style == .readable, spacing: spacing) {
+            defaultGlue = .blockSpacer(width)
+        } else {
+            defaultGlue = .text(MenuBarSpacingSupport.blockGlue(readableStyle: style == .readable, spacing: spacing))
+        }
+
+        var segments: [MenuBarSegment] = []
+        for (index, group) in groups.enumerated() {
+            if index > 0 {
+                let previousGap = groups[index - 1].trailingGap
+                let gapSegment: MenuBarSegment = previousGap.map { .blockSpacer($0) } ?? defaultGlue
+                if group.dividerBefore != .none {
+                    segments.append(gapSegment)
+                    segments.append(.dividerBlock(single: group.dividerBefore == .single))
+                    segments.append(.blockSpacer(5.5))
+                } else {
+                    segments.append(gapSegment)
+                }
+            } else if group.dividerBefore != .none {
+                segments.append(.dividerBlock(single: group.dividerBefore == .single))
+                segments.append(.blockSpacer(5.5))
+            }
+            segments.append(contentsOf: group.segments)
         }
         return segments
     }
@@ -720,43 +1224,82 @@ enum MenuBarRenderer {
                            linePrefix: String = "") -> NSAttributedString {
         let result = NSMutableAttributedString()
         let stacked = usesStackedLayout(for: snapshot, metrics: metrics, allowStacked: allowStacked)
-        for segment in segments(for: snapshot, metrics: metrics, allowStacked: allowStacked) {
+        func render(_ segment: MenuBarSegment) -> NSAttributedString {
             switch segment {
+            case let .verticalOffset(offset, inner):
+                let shifted = NSMutableAttributedString(attributedString: render(inner))
+                if offset != 0 {
+                    shifted.enumerateAttribute(.attachment,
+                                               in: NSRange(location: 0, length: shifted.length)) { value, _, _ in
+                        if let attachment = value as? NSTextAttachment {
+                            attachment.bounds.origin.y += offset
+                        }
+                    }
+                }
+                return shifted
             case let .text(string):
                 let rendered = string == "\n" && !linePrefix.isEmpty ? "\n" + linePrefix : string
-                result.append(NSAttributedString(string: rendered))
+                return NSAttributedString(string: rendered)
             case let .symbol(name):
-                result.append(symbolAttachment(named: name, stacked: stacked))
+                return symbolAttachment(named: name, stacked: stacked)
             case let .largeSymbol(name):
-                result.append(symbolAttachment(named: name, stacked: stacked, enlarged: true))
+                return symbolAttachment(named: name, stacked: stacked, enlarged: true)
             case let .metricBlock(label, value, minimumValue, style, pressure, warning):
-                result.append(metricBlockAttachment(label: label,
-                                                    value: value,
-                                                    minimumValue: minimumValue,
-                                                    style: style,
-                                                    pressure: pressure,
-                                                    warning: warning))
+                return metricBlockAttachment(label: label,
+                                             value: value,
+                                             minimumValue: minimumValue,
+                                             style: style,
+                                             pressure: pressure,
+                                             warning: warning)
+            case let .cleanMetricBlock(label, value, minimumValue, style, pressure, warning):
+                return cleanMetricBlockAttachment(label: label,
+                                                  value: value,
+                                                  minimumValue: minimumValue,
+                                                  style: style,
+                                                  pressure: pressure,
+                                                  warning: warning)
             case let .usageBarBlock(label, fraction, style, pressure):
-                result.append(usageBarBlockAttachment(label: label,
-                                                      fraction: fraction,
-                                                      style: style,
-                                                      pressure: pressure))
+                return usageBarBlockAttachment(label: label,
+                                               fraction: fraction,
+                                               style: style,
+                                               pressure: pressure)
             case let .networkBlock(down, up, style):
-                result.append(networkBlockAttachment(down: down, up: up, style: style))
+                return networkBlockAttachment(down: down, up: up, style: style)
             case let .diskActivityBlock(read, write, style):
-                result.append(diskActivityBlockAttachment(read: read, write: write, style: style))
+                return diskActivityBlockAttachment(read: read, write: write, style: style)
+            case let .verticalLabelRateBlock(label, top, bottom, style):
+                return verticalLabelRateBlockAttachment(label: label, top: top, bottom: bottom, style: style)
             case let .batteryBlock(percent, isCharging, externalConnected, warning, style):
-                result.append(batteryBlockAttachment(percent: percent,
-                                                     isCharging: isCharging,
-                                                     externalConnected: externalConnected,
-                                                     warning: warning,
-                                                     style: style))
+                return batteryBlockAttachment(percent: percent,
+                                              isCharging: isCharging,
+                                              externalConnected: externalConnected,
+                                              warning: warning,
+                                              style: style)
+            case let .batteryPillBlock(percent, isCharging, externalConnected, warning, style):
+                return batteryPillBlockAttachment(percent: percent,
+                                                  isCharging: isCharging,
+                                                  externalConnected: externalConnected,
+                                                  warning: warning,
+                                                  style: style)
+            case let .batteryIconOnlyBlock(percent, isCharging, externalConnected, warning, style):
+                return batteryIconOnlyBlockAttachment(percent: percent,
+                                                      isCharging: isCharging,
+                                                      externalConnected: externalConnected,
+                                                      warning: warning,
+                                                      style: style)
+            case let .dividerBlock(single):
+                return dividerBlockAttachment(single: single)
             case let .dot(pressure):
-                result.append(NSAttributedString(string: "●", attributes: [.foregroundColor: nsColor(for: pressure)]))
+                return NSAttributedString(string: "●", attributes: [.foregroundColor: nsColor(for: pressure)])
+            case let .blockSpacer(width):
+                return MenuBarSpacingSupport.spacerAttachment(width: width)
             case .separator:
-                result.append(NSAttributedString(string: " │ ",
-                                                 attributes: [.foregroundColor: NSColor.tertiaryLabelColor]))
+                return NSAttributedString(string: " │ ",
+                                          attributes: [.foregroundColor: NSColor.tertiaryLabelColor])
             }
+        }
+        for segment in segments(for: snapshot, metrics: metrics, allowStacked: allowStacked) {
+            result.append(render(segment))
         }
         return result
     }
@@ -803,7 +1346,9 @@ enum MenuBarRenderer {
         let attachment = NSTextAttachment()
         attachment.image = image
         attachment.bounds = NSRect(x: 0,
-                                   y: (style == .readable ? -5.9 : -5.7) + legacyBlockAttachmentNudge,
+                                   y: MenuBarCustomStatsSupport.attachmentY(imageHeight: image.size.height,
+                                                                            legacyNudge: legacyBlockAttachmentNudge,
+                                                                            in: UserDefaults.standard),
                                    width: image.size.width,
                                    height: image.size.height)
         return NSAttributedString(attachment: attachment)
@@ -819,11 +1364,10 @@ enum MenuBarRenderer {
                                        pressure: pressure)
         let attachment = NSTextAttachment()
         attachment.image = image
-        // The gauge outline fills the image symmetrically, so the offset
-        // centers the image itself on the status font's box (ascender
-        // 11.21, descender -2.45 at 11.6pt).
         attachment.bounds = NSRect(x: 0,
-                                   y: (style == .readable ? -6.6 : -5.6) + legacyBlockAttachmentNudge,
+                                   y: MenuBarCustomStatsSupport.attachmentY(imageHeight: image.size.height,
+                                                                            legacyNudge: legacyBlockAttachmentNudge,
+                                                                            in: UserDefaults.standard),
                                    width: image.size.width,
                                    height: image.size.height)
         return NSAttributedString(attachment: attachment)
@@ -834,7 +1378,9 @@ enum MenuBarRenderer {
         let attachment = NSTextAttachment()
         attachment.image = image
         attachment.bounds = NSRect(x: 0,
-                                   y: (style == .readable ? -6.1 : -5.5) + legacyBlockAttachmentNudge,
+                                   y: MenuBarCustomStatsSupport.attachmentY(imageHeight: image.size.height,
+                                                                            legacyNudge: legacyBlockAttachmentNudge,
+                                                                            in: UserDefaults.standard),
                                    width: image.size.width,
                                    height: image.size.height)
         return NSAttributedString(attachment: attachment)
@@ -847,7 +1393,9 @@ enum MenuBarRenderer {
         let attachment = NSTextAttachment()
         attachment.image = image
         attachment.bounds = NSRect(x: 0,
-                                   y: (style == .readable ? -6.1 : -5.5) + legacyBlockAttachmentNudge,
+                                   y: MenuBarCustomStatsSupport.attachmentY(imageHeight: image.size.height,
+                                                                            legacyNudge: legacyBlockAttachmentNudge,
+                                                                            in: UserDefaults.standard),
                                    width: image.size.width,
                                    height: image.size.height)
         return NSAttributedString(attachment: attachment)
@@ -866,7 +1414,103 @@ enum MenuBarRenderer {
         let attachment = NSTextAttachment()
         attachment.image = image
         attachment.bounds = NSRect(x: 0,
-                                   y: (style == .readable ? -5.7 : -5.5) + legacyBlockAttachmentNudge,
+                                   y: MenuBarCustomStatsSupport.attachmentY(imageHeight: image.size.height,
+                                                                            legacyNudge: legacyBlockAttachmentNudge,
+                                                                            in: UserDefaults.standard),
+                                   width: image.size.width,
+                                   height: image.size.height)
+        return NSAttributedString(attachment: attachment)
+    }
+
+    private static func cleanMetricBlockAttachment(label: String?,
+                                                   value: String,
+                                                   minimumValue: String,
+                                                   style: MenuBarBlockStyle,
+                                                   pressure: MemoryPressure?,
+                                                   warning: BatteryWarning) -> NSAttributedString {
+        let image = cleanMetricBlockImage(label: label,
+                                          value: value,
+                                          minimumValue: minimumValue,
+                                          style: style,
+                                          pressure: pressure,
+                                          warning: warning)
+        let attachment = NSTextAttachment()
+        attachment.image = image
+        attachment.bounds = NSRect(x: 0,
+                                   y: MenuBarCustomStatsSupport.attachmentY(imageHeight: image.size.height,
+                                                                            legacyNudge: legacyBlockAttachmentNudge,
+                                                                            in: UserDefaults.standard),
+                                   width: image.size.width,
+                                   height: image.size.height)
+        return NSAttributedString(attachment: attachment)
+    }
+
+    private static func verticalLabelRateBlockAttachment(label: String?,
+                                                         top: String,
+                                                         bottom: String,
+                                                         style: MenuBarBlockStyle) -> NSAttributedString {
+        let image = verticalLabelRateBlockImage(label: label, top: top, bottom: bottom, style: style)
+        let attachment = NSTextAttachment()
+        attachment.image = image
+        attachment.bounds = NSRect(x: 0,
+                                   y: MenuBarCustomStatsSupport.attachmentY(imageHeight: image.size.height,
+                                                                            legacyNudge: legacyBlockAttachmentNudge,
+                                                                            in: UserDefaults.standard),
+                                   width: image.size.width,
+                                   height: image.size.height)
+        return NSAttributedString(attachment: attachment)
+    }
+
+    private static func batteryPillBlockAttachment(percent: Int,
+                                                   isCharging: Bool,
+                                                   externalConnected: Bool,
+                                                   warning: BatteryWarning,
+                                                   style: MenuBarBlockStyle) -> NSAttributedString {
+        let image = batteryPillBlockImage(percent: percent,
+                                          isCharging: isCharging,
+                                          externalConnected: externalConnected,
+                                          warning: warning,
+                                          style: style)
+        let attachment = NSTextAttachment()
+        attachment.image = image
+        attachment.bounds = NSRect(x: 0,
+                                   y: MenuBarCustomStatsSupport.attachmentY(imageHeight: image.size.height,
+                                                                            legacyNudge: legacyBlockAttachmentNudge,
+                                                                            in: UserDefaults.standard),
+                                   width: image.size.width,
+                                   height: image.size.height)
+        return NSAttributedString(attachment: attachment)
+    }
+
+    private static func batteryIconOnlyBlockAttachment(percent: Int,
+                                                       isCharging: Bool,
+                                                       externalConnected: Bool,
+                                                       warning: BatteryWarning,
+                                                       style: MenuBarBlockStyle) -> NSAttributedString {
+        let image = batteryIconOnlyBlockImage(percent: percent,
+                                              isCharging: isCharging,
+                                              externalConnected: externalConnected,
+                                              warning: warning,
+                                              style: style)
+        let attachment = NSTextAttachment()
+        attachment.image = image
+        attachment.bounds = NSRect(x: 0,
+                                   y: MenuBarCustomStatsSupport.attachmentY(imageHeight: image.size.height,
+                                                                            legacyNudge: legacyBlockAttachmentNudge,
+                                                                            in: UserDefaults.standard),
+                                   width: image.size.width,
+                                   height: image.size.height)
+        return NSAttributedString(attachment: attachment)
+    }
+
+    private static func dividerBlockAttachment(single: Bool) -> NSAttributedString {
+        let image = dividerBlockImage(single: single)
+        let attachment = NSTextAttachment()
+        attachment.image = image
+        attachment.bounds = NSRect(x: 0,
+                                   y: MenuBarCustomStatsSupport.attachmentY(imageHeight: image.size.height,
+                                                                            legacyNudge: legacyBlockAttachmentNudge,
+                                                                            in: UserDefaults.standard),
                                    width: image.size.width,
                                    height: image.size.height)
         return NSAttributedString(attachment: attachment)
@@ -878,20 +1522,26 @@ enum MenuBarRenderer {
                                          style: MenuBarBlockStyle,
                                          pressure: MemoryPressure?,
                                          warning: BatteryWarning) -> NSImage {
+        let dynamicSpacing = MenuBarCustomStatsSupport.isDynamicSpacingEnabled(in: UserDefaults.standard)
+        let typography = MenuBarTypography.current(in: UserDefaults.standard)
         // Compact spacing hugs the value's digit count (with a stability
         // floor, see MenuBarSpacingSupport) instead of the metric's absolute
-        // maximum; the reserve participates in the cache key, so both modes
-        // cache correctly side by side.
-        let minimumValue = MenuBarMetricSpacing.current == .compact
-            ? MenuBarSpacingSupport.compactReserve(label: label, value: value)
-            : reservedValue
+        // maximum; dynamic spacing hugs the exact current text width so CPU
+        // never keeps a wide 3-digit reserve after a brief spike.
+        let minimumValue: String
+        if dynamicSpacing {
+            minimumValue = value
+        } else if MenuBarMetricSpacing.current == .compact {
+            minimumValue = MenuBarSpacingSupport.compactReserve(label: label, value: value)
+        } else {
+            minimumValue = reservedValue
+        }
         let pressureKey = pressure.map(String.init(describing:)) ?? "none"
-        let cacheKey = "metric|\(label)|\(value)|\(minimumValue)|\(style)|\(pressureKey)|\(warning)" as NSString
+        let cacheKey = "metric|\(label)|\(value)|\(minimumValue)|\(style)|\(pressureKey)|\(warning)|\(dynamicSpacing)|\(typography.cacheKey)" as NSString
         if let cached = blockImageCache.object(forKey: cacheKey) { return cached }
 
-        let labelFont = NSFont.systemFont(ofSize: style == .readable ? 7.2 : 6.6, weight: .medium)
-        let valueFont = NSFont.monospacedDigitSystemFont(ofSize: style == .readable ? 13.0 : 12.0,
-                                                         weight: .semibold)
+        let labelFont = typography.labelNSFont(baseSize: style == .readable ? 7.2 : 6.6, baseWeight: .medium)
+        let valueFont = typography.valueNSFont(baseSize: style == .readable ? 13.0 : 12.0, baseWeight: .semibold)
         let sizingLabelAttrs: [NSAttributedString.Key: Any] = [.font: labelFont]
         let sizingValueAttrs: [NSAttributedString.Key: Any] = [.font: valueFont]
         let labelSize = (label as NSString).size(withAttributes: sizingLabelAttrs)
@@ -899,31 +1549,45 @@ enum MenuBarRenderer {
         let minimumValueSize = (minimumValue as NSString).size(withAttributes: sizingValueAttrs)
         let dotDiameter: CGFloat = pressure == nil ? 0 : (style == .readable ? 5.2 : 4.8)
         let dotGap: CGFloat = pressure == nil || value.isEmpty ? 0 : 4
-        let reservedValueWidth = max(valueSize.width, minimumValueSize.width)
+        let reservedValueWidth = dynamicSpacing ? valueSize.width : max(valueSize.width, minimumValueSize.width)
         let reservedGroupWidth = dotDiameter + dotGap + reservedValueWidth
         let drawnGroupWidth = dotDiameter + dotGap + valueSize.width
         let width = ceil(max(labelSize.width, reservedGroupWidth) + (style == .readable ? 2 : 0.5))
-        let height: CGFloat = style == .readable ? 23 : 21
+        let baseHeight: CGFloat = style == .readable ? 23 : 21
+        let verticalGap = typography.resolvedAppKitLabelValueGap(labelHeight: labelSize.height,
+                                                                 valueHeight: valueSize.height,
+                                                                 blockHeight: baseHeight)
+        let stackedTotalH = labelSize.height + valueSize.height + verticalGap
+        let height: CGFloat = typography.isCustom ? max(baseHeight, min(24, ceil(stackedTotalH))) : baseHeight
         let image = NSImage(size: NSSize(width: width, height: height), flipped: false) { rect in
             NSColor.clear.setFill()
             rect.fill()
             let labelAttrs = dynamicTextAttributes(font: labelFont)
             var valueAttrs = dynamicTextAttributes(font: valueFont)
             if let warningColor = nsColor(for: warning) { valueAttrs[.foregroundColor] = warningColor }
+            let labelY: CGFloat
+            let valueY: CGFloat
+            if typography.isCustom {
+                valueY = (height - stackedTotalH) / 2
+                labelY = valueY + valueSize.height + verticalGap
+            } else {
+                labelY = style == .readable ? 12.9 : 12.0
+                valueY = style == .readable ? -0.4 : -0.8
+            }
             (label as NSString).draw(at: NSPoint(x: (width - labelSize.width) / 2,
-                                     y: style == .readable ? 12.9 : 12.0),
+                                     y: labelY),
                                      withAttributes: labelAttrs)
             var valueX = (width - drawnGroupWidth) / 2
             if let pressure {
                 let dotRect = NSRect(x: valueX,
-                                     y: style == .readable ? 4.1 : 3.5,
+                                     y: valueY + max(0, (valueSize.height - dotDiameter) / 2),
                                      width: dotDiameter,
                                      height: dotDiameter)
                 nsColor(for: pressure).setFill()
                 NSBezierPath(ovalIn: dotRect).fill()
                 valueX += dotDiameter + dotGap
             }
-            (value as NSString).draw(at: NSPoint(x: valueX, y: style == .readable ? -0.4 : -0.8),
+            (value as NSString).draw(at: NSPoint(x: valueX, y: valueY),
                                      withAttributes: valueAttrs)
             return true
         }
@@ -936,6 +1600,7 @@ enum MenuBarRenderer {
                                            fraction: Double?,
                                            style: MenuBarBlockStyle,
                                            pressure: MemoryPressure?) -> NSImage {
+        let spacing = MenuBarMetricSpacing.current
         let innerSteps = style == .readable ? 17 : 15
         let fillLevel = fraction.map { MenuBarUsageBarSupport.fillLevel(for: $0, steps: innerSteps) }
         let fillColorHex = fraction.map {
@@ -943,14 +1608,14 @@ enum MenuBarRenderer {
         } ?? "missing"
         let pressureKey = pressure.map(String.init(describing:)) ?? "none"
         let levelKey = fillLevel.map(String.init) ?? "missing"
-        let cacheKey = "usageBar|\(label)|\(levelKey)|\(fillColorHex)|\(style)|\(pressureKey)" as NSString
+        let cacheKey = "usageBar|\(label)|\(levelKey)|\(fillColorHex)|\(style)|\(spacing.rawValue)|\(pressureKey)" as NSString
         if let cached = blockImageCache.object(forKey: cacheKey) { return cached }
 
-        let size = usageBarSize(style: style, showsPressure: pressure != nil)
+        let size = usageBarSize(style: style, showsPressure: pressure != nil, spacing: spacing)
         let labelFont = NSFont.systemFont(ofSize: style == .readable ? 6.5 : 6.1, weight: .semibold)
         let labelAttributes = dynamicTextAttributes(font: labelFont)
         let labelWidth: CGFloat = style == .readable ? 6.5 : 6
-        let labelGap: CGFloat = 2
+        let labelGap: CGFloat = (style == .dense && spacing == .compact) ? 1.5 : 2
         let dotDiameter: CGFloat = pressure == nil ? 0 : (style == .readable ? 4.8 : 4.4)
         let dotGap: CGFloat = pressure == nil ? 0 : 2.2
         let barWidth: CGFloat = style == .readable ? 10 : 9
@@ -1026,11 +1691,13 @@ enum MenuBarRenderer {
 
     private static func networkBlockImage(down: String, up: String, style: MenuBarBlockStyle) -> NSImage {
         let uploadFirst = UserDefaults.standard.bool(forKey: DefaultsKey.menuBarNetworkUploadFirst)
-        let cacheKey = "network|\(down)|\(up)|\(style)|\(uploadFirst)" as NSString
+        let dynamicSpacing = MenuBarCustomStatsSupport.isDynamicSpacingEnabled(in: UserDefaults.standard)
+        let typography = MenuBarTypography.current(in: UserDefaults.standard)
+        let cacheKey = "network|\(down)|\(up)|\(style)|\(uploadFirst)|\(dynamicSpacing)|\(typography.cacheKey)" as NSString
         if let cached = blockImageCache.object(forKey: cacheKey) { return cached }
 
-        let lines = uploadFirst ? ["↑\(up)", "↓\(down)"] : ["↓\(down)", "↑\(up)"]
-        return stackedRatesImage(lines: lines,
+        let rows = uploadFirst ? [("↑", up), ("↓", down)] : [("↓", down), ("↑", up)]
+        return stackedRatesImage(rows: rows,
                                  reservedLines: ["↓000B", "↑000B"],
                                  cacheKey: cacheKey,
                                  style: style)
@@ -1039,36 +1706,73 @@ enum MenuBarRenderer {
     private static func diskActivityBlockImage(read: String,
                                                write: String,
                                                style: MenuBarBlockStyle) -> NSImage {
-        let cacheKey = "diskActivity|\(read)|\(write)|\(style)" as NSString
+        let dynamicSpacing = MenuBarCustomStatsSupport.isDynamicSpacingEnabled(in: UserDefaults.standard)
+        let typography = MenuBarTypography.current(in: UserDefaults.standard)
+        let cacheKey = "diskActivity|\(read)|\(write)|\(style)|\(dynamicSpacing)|\(typography.cacheKey)" as NSString
         if let cached = blockImageCache.object(forKey: cacheKey) { return cached }
 
-        return stackedRatesImage(lines: ["R\(read)", "W\(write)"],
+        return stackedRatesImage(rows: [("R", read), ("W", write)],
                                  reservedLines: ["R000B", "W000B"],
                                  cacheKey: cacheKey,
                                  style: style)
     }
 
-    private static func stackedRatesImage(lines: [String],
+    /// Each row's label (an arrow, R or W) sits in a fixed column at the
+    /// block's left edge and its value is right-aligned, so the labels line up
+    /// whatever the readings. Dynamic spacing sizes to the live readings;
+    /// otherwise the block's width is reserved for the widest reading.
+    private static func stackedRatesImage(rows: [(label: String, value: String)],
                                           reservedLines: [String],
                                           cacheKey: NSString,
                                           style: MenuBarBlockStyle) -> NSImage {
-        let font = NSFont.monospacedSystemFont(ofSize: networkBlockFontSize(style: style),
-                                               weight: .semibold)
+        let dynamicSpacing = MenuBarCustomStatsSupport.isDynamicSpacingEnabled(in: UserDefaults.standard)
+        let typography = MenuBarTypography.current(in: UserDefaults.standard)
+        let font = typography.rateNSFont(baseSize: networkBlockFontSize(style: style),
+                                         baseWeight: .semibold,
+                                         monospacedDefault: true)
         let lineHeight = networkBlockLineHeight(style: style)
-        let height: CGFloat = style == .readable ? 22 : 20
-        let imageSize = NSSize(width: rateBlockWidth(style: style), height: height)
+        let baseHeight: CGFloat = style == .readable ? 22 : 20
+        let sizingAttrs: [NSAttributedString.Key: Any] = [.font: font]
+        let sampleText = reservedLines.first ?? rows.first.map { $0.label + $0.value } ?? "8"
+        let textSize = (sampleText as NSString).size(withAttributes: sizingAttrs)
+        let rowGap = typography.resolvedAppKitLabelValueGap(labelHeight: textSize.height,
+                                                            valueHeight: textSize.height,
+                                                            blockHeight: baseHeight)
+        let customTotalH = textSize.height * 2 + rowGap
+        let height: CGFloat = typography.isCustom ? max(baseHeight, min(24, ceil(customTotalH))) : baseHeight
+        let width: CGFloat
+        if dynamicSpacing {
+            let rowWidth = rows.map { row -> CGFloat in
+                let lw = (row.label as NSString).size(withAttributes: sizingAttrs).width
+                let vw = (row.value as NSString).size(withAttributes: sizingAttrs).width
+                return lw + 2.0 + vw
+            }.max() ?? 22
+            width = ceil(rowWidth + 1.0)
+        } else {
+            width = rateBlockWidth(style: style)
+        }
+        let imageSize = NSSize(width: width, height: height)
         let image = NSImage(size: imageSize, flipped: false) { rect in
             NSColor.clear.setFill()
             rect.fill()
             let attrs = dynamicTextAttributes(font: font)
-            let textSize = ((reservedLines.first ?? lines.first ?? "") as NSString).size(withAttributes: attrs)
-            let contentHeight = lineHeight + textSize.height
-            let bottomY = (imageSize.height - contentHeight) / 2
-            for (index, line) in lines.enumerated() {
-                let y = bottomY + lineHeight * CGFloat(1 - index)
-                let lineSize = (line as NSString).size(withAttributes: attrs)
-                let x = max(0.5, imageSize.width - lineSize.width - 0.5)
-                (line as NSString).draw(at: NSPoint(x: x, y: y), withAttributes: attrs)
+            let bottomY: CGFloat
+            let rowStep: CGFloat
+            if typography.isCustom {
+                bottomY = (imageSize.height - customTotalH) / 2
+                rowStep = textSize.height + rowGap
+            } else {
+                let contentHeight = lineHeight + textSize.height
+                bottomY = (imageSize.height - contentHeight) / 2
+                rowStep = lineHeight
+            }
+            for (index, row) in rows.enumerated() {
+                let y = bottomY + rowStep * CGFloat(1 - index)
+                let labelWidth = (row.label as NSString).size(withAttributes: attrs).width
+                let valueWidth = (row.value as NSString).size(withAttributes: attrs).width
+                (row.label as NSString).draw(at: NSPoint(x: 0.5, y: y), withAttributes: attrs)
+                let valueX = max(0.5 + labelWidth, imageSize.width - valueWidth - 0.5)
+                (row.value as NSString).draw(at: NSPoint(x: valueX, y: y), withAttributes: attrs)
             }
             return true
         }
@@ -1078,8 +1782,10 @@ enum MenuBarRenderer {
     }
 
     private static func rateBlockWidth(candidates: [String], style: MenuBarBlockStyle) -> CGFloat {
-        let font = NSFont.monospacedSystemFont(ofSize: networkBlockFontSize(style: style),
-                                               weight: .semibold)
+        let typography = MenuBarTypography.current(in: UserDefaults.standard)
+        let font = typography.rateNSFont(baseSize: networkBlockFontSize(style: style),
+                                         baseWeight: .semibold,
+                                         monospacedDefault: true)
         let sizingAttrs: [NSAttributedString.Key: Any] = [.font: font]
         let contentWidth = candidates.map { ($0 as NSString).size(withAttributes: sizingAttrs).width }.max() ?? 22
         return ceil(contentWidth + (style == .readable ? 1.5 : 1.0))
@@ -1091,7 +1797,9 @@ enum MenuBarRenderer {
                                           warning: BatteryWarning,
                                           style: MenuBarBlockStyle) -> NSImage {
         let clampedPercent = max(0, min(100, percent))
-        let cacheKey = "battery|\(clampedPercent)|\(isCharging)|\(externalConnected)|\(warning)|\(style)" as NSString
+        let dynamicSpacing = MenuBarCustomStatsSupport.isDynamicSpacingEnabled(in: UserDefaults.standard)
+        let typography = MenuBarTypography.current(in: UserDefaults.standard)
+        let cacheKey = "battery|\(clampedPercent)|\(isCharging)|\(externalConnected)|\(warning)|\(style)|\(dynamicSpacing)|\(typography.cacheKey)" as NSString
         if let cached = blockImageCache.object(forKey: cacheKey) { return cached }
 
         let symbolName = BatteryPowerSupport.menuBarSymbol(percent: percent,
@@ -1099,12 +1807,13 @@ enum MenuBarRenderer {
                                                            externalConnected: externalConnected)
         let warningColor = nsColor(for: warning)
         let symbolPointSize: CGFloat = style == .readable ? 17.0 : 15.5
-        let valueFont = NSFont.monospacedDigitSystemFont(ofSize: style == .readable ? 13.0 : 12.0,
-                                                         weight: .semibold)
+        let valueFont = typography.valueNSFont(baseSize: style == .readable ? 13.0 : 12.0, baseWeight: .semibold)
         let value = "\(clampedPercent)%"
         let sizingValueAttrs: [NSAttributedString.Key: Any] = [.font: valueFont]
         let valueSize = (value as NSString).size(withAttributes: sizingValueAttrs)
-        let reservedValueSize = max(valueSize.width, ("100%" as NSString).size(withAttributes: sizingValueAttrs).width)
+        let reservedValueSize = dynamicSpacing
+            ? valueSize.width
+            : max(valueSize.width, ("100%" as NSString).size(withAttributes: sizingValueAttrs).width)
         let symbolWidth: CGFloat = style == .readable ? 20 : 18
         let gap: CGFloat = style == .readable ? 5 : 4
         let height: CGFloat = style == .readable ? 22 : 20
@@ -1144,6 +1853,327 @@ enum MenuBarRenderer {
 
     private static func dynamicTextAttributes(font: NSFont) -> [NSAttributedString.Key: Any] {
         [.font: font, .foregroundColor: NSColor.labelColor]
+    }
+
+    /// Clean two-line stat block matching high-density telemetry: regular
+    /// uppercase sans-serif label over crisp tabular sans-serif value.
+    private static func cleanMetricBlockImage(label: String?,
+                                              value: String,
+                                              minimumValue reservedValue: String,
+                                              style: MenuBarBlockStyle,
+                                              pressure: MemoryPressure?,
+                                              warning: BatteryWarning) -> NSImage {
+        let dynamicSpacing = MenuBarCustomStatsSupport.isDynamicSpacingEnabled(in: UserDefaults.standard)
+        let typography = MenuBarTypography.current(in: UserDefaults.standard)
+        let spacing = MenuBarMetricSpacing.current
+        let minimumValue: String
+        if dynamicSpacing {
+            minimumValue = value
+        } else if spacing == .standard {
+            minimumValue = reservedValue
+        } else {
+            minimumValue = MenuBarSpacingSupport.compactReserve(label: label ?? value, value: value)
+        }
+        let pressureKey = pressure.map(String.init(describing:)) ?? "none"
+        let cacheKey = "cleanMetric|\(label ?? "_")|\(value)|\(minimumValue)|\(style)|\(pressureKey)|\(warning)|\(dynamicSpacing)|\(typography.cacheKey)" as NSString
+        if let cached = blockImageCache.object(forKey: cacheKey) { return cached }
+
+        let labelFont = typography.labelNSFont(baseSize: style == .readable ? 7.8 : 7.4, baseWeight: .regular)
+        let valueFont = typography.valueNSFont(baseSize: label == nil ? 12.2 : (style == .readable ? 12.2 : 11.4),
+                                               baseWeight: label == nil ? .medium : .regular)
+        let sizingLabelAttrs: [NSAttributedString.Key: Any] = [.font: labelFont]
+        let sizingValueAttrs: [NSAttributedString.Key: Any] = [.font: valueFont]
+        let labelSize = label.map { ($0 as NSString).size(withAttributes: sizingLabelAttrs) } ?? .zero
+        let valueSize = (value as NSString).size(withAttributes: sizingValueAttrs)
+        let minimumValueSize = (minimumValue as NSString).size(withAttributes: sizingValueAttrs)
+        let dotDiameter: CGFloat = pressure == nil ? 0 : 4.8
+        let dotGap: CGFloat = pressure == nil || value.isEmpty ? 0 : 3.5
+        let reservedValueWidth = dynamicSpacing ? valueSize.width : max(valueSize.width, minimumValueSize.width)
+        let reservedGroupWidth = dotDiameter + dotGap + reservedValueWidth
+        let drawnGroupWidth = dotDiameter + dotGap + valueSize.width
+        let width = ceil(max(labelSize.width, reservedGroupWidth) + 0.5)
+        let baseHeight: CGFloat = style == .readable ? 22 : 20
+        let verticalGap = typography.resolvedAppKitLabelValueGap(labelHeight: labelSize.height,
+                                                                 valueHeight: valueSize.height,
+                                                                 blockHeight: baseHeight)
+        let stackedTotalH = labelSize.height + valueSize.height + verticalGap
+        let height: CGFloat = (label != nil && typography.isCustom) ? max(baseHeight, min(24, ceil(stackedTotalH))) : baseHeight
+        let image = NSImage(size: NSSize(width: width, height: height), flipped: false) { rect in
+            NSColor.clear.setFill()
+            rect.fill()
+            let labelAttrs = dynamicTextAttributes(font: labelFont)
+            var valueAttrs = dynamicTextAttributes(font: valueFont)
+            if let warningColor = nsColor(for: warning) { valueAttrs[.foregroundColor] = warningColor }
+            if let label {
+                let labelY: CGFloat
+                let valueY: CGFloat
+                if typography.isCustom {
+                    valueY = (height - stackedTotalH) / 2
+                    labelY = valueY + valueSize.height + verticalGap
+                } else {
+                    labelY = style == .readable ? 12.0 : 11.1
+                    valueY = style == .readable ? -0.4 : -0.6
+                }
+                (label as NSString).draw(at: NSPoint(x: (width - labelSize.width) / 2, y: labelY),
+                                         withAttributes: labelAttrs)
+                var valueX = (width - drawnGroupWidth) / 2
+                if let pressure {
+                    let dotRect = NSRect(x: valueX,
+                                         y: valueY + max(0, (valueSize.height - dotDiameter) / 2),
+                                         width: dotDiameter,
+                                         height: dotDiameter)
+                    nsColor(for: pressure).setFill()
+                    NSBezierPath(ovalIn: dotRect).fill()
+                    valueX += dotDiameter + dotGap
+                }
+                (value as NSString).draw(at: NSPoint(x: valueX, y: valueY),
+                                         withAttributes: valueAttrs)
+            } else {
+                var valueX = (width - drawnGroupWidth) / 2
+                if let pressure {
+                    let dotRect = NSRect(x: valueX,
+                                         y: (height - dotDiameter) / 2,
+                                         width: dotDiameter,
+                                         height: dotDiameter)
+                    nsColor(for: pressure).setFill()
+                    NSBezierPath(ovalIn: dotRect).fill()
+                    valueX += dotDiameter + dotGap
+                }
+                (value as NSString).draw(at: NSPoint(x: valueX, y: (height - valueSize.height) / 2),
+                                         withAttributes: valueAttrs)
+            }
+            return true
+        }
+        image.isTemplate = false
+        blockImageCache.setObject(image, forKey: cacheKey, cost: blockImageCost(image))
+        return image
+    }
+
+    /// Vertical bold 3-letter label (e.g. S/S/D or N/E/T) paired with two
+    /// right-aligned readable rate rows ("460 KB/s", "4.2 MB/s").
+    static func verticalLabelRateBlockWidth(hasLabel: Bool,
+                                            top: String,
+                                            bottom: String,
+                                            style: MenuBarBlockStyle) -> CGFloat {
+        let dynamicSpacing = MenuBarCustomStatsSupport.isDynamicSpacingEnabled(in: UserDefaults.standard)
+        let typography = MenuBarTypography.current(in: UserDefaults.standard)
+        let font = typography.rateNSFont(baseSize: style == .readable ? 9.8 : 9.2,
+                                         baseWeight: .regular,
+                                         monospacedDefault: false)
+        let attrs: [NSAttributedString.Key: Any] = [.font: font]
+        let topWidth = (top as NSString).size(withAttributes: attrs).width
+        let bottomWidth = (bottom as NSString).size(withAttributes: attrs).width
+        let ratesWidth: CGFloat
+        if dynamicSpacing {
+            ratesWidth = max(topWidth, bottomWidth)
+        } else {
+            let reserve = ("888 KB/s" as NSString).size(withAttributes: attrs).width
+            ratesWidth = max(reserve, topWidth, bottomWidth)
+        }
+        let labelGapDelta: CGFloat = typography.labelValueSpacingAuto ? 0 : CGFloat(typography.labelValueSpacing)
+        let labelColumn: CGFloat = hasLabel ? max(7.0, (style == .readable ? 10.5 : 9.5) + labelGapDelta) : 0
+        return ceil(labelColumn + ratesWidth + 1.0)
+    }
+
+    private static func verticalLabelRateBlockImage(label: String?,
+                                                    top: String,
+                                                    bottom: String,
+                                                    style: MenuBarBlockStyle) -> NSImage {
+        let cleanLabel = label.map { String($0.prefix(3)) }
+        let dynamicSpacing = MenuBarCustomStatsSupport.isDynamicSpacingEnabled(in: UserDefaults.standard)
+        let typography = MenuBarTypography.current(in: UserDefaults.standard)
+        let cacheKey = "vRate|\(cleanLabel ?? "_")|\(top)|\(bottom)|\(style)|\(dynamicSpacing)|\(typography.cacheKey)" as NSString
+        if let cached = blockImageCache.object(forKey: cacheKey) { return cached }
+
+        let baseHeight: CGFloat = style == .readable ? 22 : 20
+        let width = verticalLabelRateBlockWidth(hasLabel: cleanLabel != nil, top: top, bottom: bottom, style: style)
+        let rateFont = typography.rateNSFont(baseSize: style == .readable ? 9.8 : 9.2,
+                                             baseWeight: .regular,
+                                             monospacedDefault: false)
+        let letterFont = typography.labelNSFont(baseSize: style == .readable ? 6.2 : 5.8, baseWeight: .bold)
+        let rateTextH = ("8" as NSString).size(withAttributes: [.font: rateFont]).height
+        let rowGap = typography.resolvedAppKitLabelValueGap(labelHeight: rateTextH,
+                                                            valueHeight: rateTextH,
+                                                            blockHeight: baseHeight)
+        let customTotalH = rateTextH * 2 + rowGap
+        let height: CGFloat = typography.isCustom ? max(baseHeight, min(24, ceil(customTotalH))) : baseHeight
+        let image = NSImage(size: NSSize(width: width, height: height), flipped: false) { rect in
+            NSColor.clear.setFill()
+            rect.fill()
+            let rateAttrs = dynamicTextAttributes(font: rateFont)
+            if let cleanLabel, !cleanLabel.isEmpty {
+                let letterAttrs = dynamicTextAttributes(font: letterFont)
+                let chars = Array(cleanLabel).map(String.init)
+                let labelWidth: CGFloat = style == .readable ? 7.0 : 6.2
+                let usableHeight = height - 2.0
+                let step = usableHeight / CGFloat(chars.count)
+                for (index, ch) in chars.enumerated() {
+                    let chSize = (ch as NSString).size(withAttributes: letterAttrs)
+                    let x = (labelWidth - chSize.width) / 2
+                    let y = height - 1.0 - step * CGFloat(index + 1) + (step - chSize.height) / 2
+                    (ch as NSString).draw(at: NSPoint(x: x, y: y), withAttributes: letterAttrs)
+                }
+            }
+            let topWidth = (top as NSString).size(withAttributes: rateAttrs).width
+            let bottomWidth = (bottom as NSString).size(withAttributes: rateAttrs).width
+            let topY: CGFloat
+            let bottomY: CGFloat
+            if typography.isCustom {
+                bottomY = (height - customTotalH) / 2
+                topY = bottomY + rateTextH + rowGap
+            } else {
+                topY = style == .readable ? 10.6 : 9.6
+                bottomY = style == .readable ? 0.2 : -0.2
+            }
+            (top as NSString).draw(at: NSPoint(x: width - topWidth - 0.5, y: topY), withAttributes: rateAttrs)
+            (bottom as NSString).draw(at: NSPoint(x: width - bottomWidth - 0.5, y: bottomY), withAttributes: rateAttrs)
+            return true
+        }
+        image.isTemplate = false
+        blockImageCache.setObject(image, forKey: cacheKey, cost: blockImageCost(image))
+        return image
+    }
+
+    /// Proportional filled capsule battery badge with knockout bold percentage
+    /// digits inside (adapts cleanly to both light and dark menu bars).
+    private static func batteryPillBlockImage(percent: Int,
+                                              isCharging: Bool,
+                                              externalConnected: Bool,
+                                              warning: BatteryWarning,
+                                              style: MenuBarBlockStyle) -> NSImage {
+        let clamped = max(0, min(100, percent))
+        let cacheKey = "batPill|\(clamped)|\(isCharging)|\(externalConnected)|\(warning)|\(style)" as NSString
+        if let cached = blockImageCache.object(forKey: cacheKey) { return cached }
+
+        let pillWidth: CGFloat = clamped == 100 ? 29 : 25
+        let pillHeight: CGFloat = style == .readable ? 14.5 : 13.5
+        let boltWidth: CGFloat = isCharging ? 9.5 : 0
+        let height: CGFloat = style == .readable ? 22 : 20
+        let totalWidth = ceil(pillWidth + boltWidth)
+        let warningColor = nsColor(for: warning)
+
+        let image = NSImage(size: NSSize(width: totalWidth, height: height), flipped: false) { rect in
+            NSColor.clear.setFill()
+            rect.fill()
+
+            let pillRect = NSRect(x: 0, y: (height - pillHeight) / 2, width: pillWidth, height: pillHeight)
+            let pillPath = NSBezierPath(roundedRect: pillRect, xRadius: 3.4, yRadius: 3.4)
+            let baseColor = warningColor ?? NSColor.labelColor
+
+            NSGraphicsContext.saveGraphicsState()
+            pillPath.addClip()
+            // Unfilled remaining capacity track.
+            baseColor.withAlphaComponent(0.38).setFill()
+            pillRect.fill()
+            // Proportional filled portion from left.
+            let fillWidth = pillRect.width * CGFloat(clamped) / 100.0
+            if fillWidth > 0 {
+                baseColor.setFill()
+                NSRect(x: pillRect.minX, y: pillRect.minY, width: fillWidth, height: pillRect.height).fill()
+            }
+            NSGraphicsContext.restoreGraphicsState()
+
+            // Cut out the percentage digits with `.destinationOut` so the menu
+            // bar background shines through cleanly in both light and dark modes.
+            let text = "\(clamped)"
+            let font = NSFont.monospacedDigitSystemFont(ofSize: clamped == 100 ? 9.0 : 10.2, weight: .bold)
+            let textAttrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.black]
+            let textSize = (text as NSString).size(withAttributes: textAttrs)
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current?.compositingOperation = .destinationOut
+            (text as NSString).draw(
+                at: NSPoint(x: pillRect.minX + (pillRect.width - textSize.width) / 2,
+                            y: pillRect.minY + (pillRect.height - textSize.height) / 2 + 0.2),
+                withAttributes: textAttrs
+            )
+            NSGraphicsContext.restoreGraphicsState()
+
+            if isCharging {
+                let boltConfig = NSImage.SymbolConfiguration(pointSize: 10.0, weight: .bold)
+                    .applying(NSImage.SymbolConfiguration(paletteColors: [baseColor]))
+                if let bolt = NSImage(systemSymbolName: "bolt.fill", accessibilityDescription: nil)?
+                    .withSymbolConfiguration(boltConfig) {
+                    let boltSize = bolt.size
+                    let drawRect = NSRect(x: pillWidth + 1.5,
+                                          y: (height - boltSize.height) / 2,
+                                          width: min(8, boltSize.width),
+                                          height: boltSize.height)
+                    bolt.draw(in: drawRect)
+                }
+            }
+            return true
+        }
+        image.isTemplate = false
+        blockImageCache.setObject(image, forKey: cacheKey, cost: blockImageCost(image))
+        return image
+    }
+
+    private static func batteryIconOnlyBlockImage(percent: Int,
+                                                  isCharging: Bool,
+                                                  externalConnected: Bool,
+                                                  warning: BatteryWarning,
+                                                  style: MenuBarBlockStyle) -> NSImage {
+        let clamped = max(0, min(100, percent))
+        let cacheKey = "batIcon|\(clamped)|\(isCharging)|\(externalConnected)|\(warning)|\(style)" as NSString
+        if let cached = blockImageCache.object(forKey: cacheKey) { return cached }
+
+        let symbolName = BatteryPowerSupport.menuBarSymbol(percent: clamped,
+                                                           isCharging: isCharging,
+                                                           externalConnected: externalConnected)
+        let warningColor = nsColor(for: warning)
+        let width: CGFloat = style == .readable ? 21 : 19
+        let height: CGFloat = style == .readable ? 22 : 20
+        let image = NSImage(size: NSSize(width: width, height: height), flipped: false) { rect in
+            NSColor.clear.setFill()
+            rect.fill()
+            let config = NSImage.SymbolConfiguration(pointSize: style == .readable ? 17.0 : 15.5, weight: .regular)
+                .applying(NSImage.SymbolConfiguration(paletteColors: [warningColor ?? .labelColor]))
+            if let symbol = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
+                .withSymbolConfiguration(config) {
+                let symbolSize = symbol.size
+                let scale = min(width / symbolSize.width, 1)
+                let drawSize = NSSize(width: symbolSize.width * scale, height: symbolSize.height * scale)
+                symbol.draw(in: NSRect(x: (width - drawSize.width) / 2,
+                                       y: (height - drawSize.height) / 2,
+                                       width: drawSize.width,
+                                       height: drawSize.height))
+            }
+            return true
+        }
+        image.isTemplate = false
+        blockImageCache.setObject(image, forKey: cacheKey, cost: blockImageCost(image))
+        return image
+    }
+
+    /// Single `|` or crisp double `||` vertical divider matching the menu bar
+    /// rhythm before the battery pill.
+    private static func dividerBlockImage(single: Bool) -> NSImage {
+        let cacheKey = "divider|\(single)" as NSString
+        if let cached = blockImageCache.object(forKey: cacheKey) { return cached }
+
+        let width: CGFloat = single ? 2.5 : 6.5
+        let height: CGFloat = 20
+        let barWidth: CGFloat = single ? 1.5 : 2.0
+        let barHeight: CGFloat = 13.0
+        let barY = (height - barHeight) / 2
+        let image = NSImage(size: NSSize(width: width, height: height), flipped: false) { rect in
+            NSColor.clear.setFill()
+            rect.fill()
+            NSColor.labelColor.setFill()
+            if single {
+                NSBezierPath(roundedRect: NSRect(x: (width - barWidth) / 2, y: barY, width: barWidth, height: barHeight),
+                             xRadius: 0.75, yRadius: 0.75).fill()
+            } else {
+                NSBezierPath(roundedRect: NSRect(x: 0.5, y: barY, width: barWidth, height: barHeight),
+                             xRadius: 1.0, yRadius: 1.0).fill()
+                NSBezierPath(roundedRect: NSRect(x: 4.0, y: barY, width: barWidth, height: barHeight),
+                             xRadius: 1.0, yRadius: 1.0).fill()
+            }
+            return true
+        }
+        image.isTemplate = false
+        blockImageCache.setObject(image, forKey: cacheKey, cost: blockImageCost(image))
+        return image
     }
 
     /// The island's low battery warning, which the menu bar reading shares.
@@ -1208,8 +2238,7 @@ enum MenuBarRenderer {
     }
 
     private static func primaryDisk(from reading: DiskReading?) -> DiskDeviceReading? {
-        guard let devices = reading?.devices, !devices.isEmpty else { return nil }
-        return devices.first(where: { $0.isInternal }) ?? devices.first
+        reading?.primaryDevice
     }
 
     private static func diskActivity(from reading: DiskReading?) -> (read: Double, write: Double)? {

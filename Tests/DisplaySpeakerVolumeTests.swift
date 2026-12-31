@@ -54,10 +54,15 @@ enum DisplaySpeakerVolumeTests {
                     }
                 }
             }
-            func stop() {}
+            var isPlaying: Bool { false }
+            func copy() -> Any { Sound() }
             func play() { Service.shared.clickDeviceUIDs.append(playbackDeviceIdentifier) }
         }
+        typealias NSSound = Sound
         static let volumeFeedback: Sound? = Sound()
+        static var soundingClicks: [Sound] = []
+        /// Runs playback inline so tests see each click.
+        enum feedbackQueue { static func async(_ work: () -> Void) { work() } }
         static let shared = Self()
         func syncWithPreferences() {}
     }
@@ -133,6 +138,10 @@ enum DisplaySpeakerVolumeTests {
         var audioRoutes: [UInt32: AudioRoute] = [:]
         var pendingSpeakerUnmutes: [String: UInt64] = [:]
         var confirmedZeroUnmutes: [String: (entryID: UInt64, chip: UInt32)] = [:]
+        var ignoredNativeMutes: [String: (entryID: UInt64, chip: UInt32)] = [:]
+        var observedNativeUnmutes: [String: (entryID: UInt64, chip: UInt32)] = [:]
+        var speakerBeliefs: [String: BrightnessSupport.SpeakerBelief] = [:]
+        var speakerBeliefRevision: UInt64 = 0
         var audioLifetime: UInt64 = 0
         var disabledSpeakerLifetime: UInt64?
         var scannedAudio = false
@@ -165,6 +174,9 @@ enum DisplaySpeakerVolumeTests {
         var rejectVolumeRead = false
         var ignoreVolume = false
         var ignoreMute = false
+        var ignoreUnmuteReadback = false
+        /// Firmware whose 0x8D accepts writes but keeps reporting muted.
+        var muteReadOnly = false
         var onSend: (() -> Void)?
         var afterSend: (() -> Void)?
         var afterUnmute: (() -> Void)?
@@ -181,7 +193,9 @@ enum DisplaySpeakerVolumeTests {
         var clicks: Int { clickDeviceUIDs.count }
         var refreshes = 0
         var silentPaths: Set<String> = []
+        var ignoredMutePaths: Set<String> = []
         var chips: [UInt32] = []
+        var readIDs: [UInt32] = []
 
         static func defaultOutputDevice() -> (id: AudioObjectID, monitorName: String?)? {
             let device = Service.shared.actualDevice
@@ -211,14 +225,23 @@ enum DisplaySpeakerVolumeTests {
         }
         func refresh(force: Bool) { refreshes += 1 }
         func rescanForUnclaimedVolumeKey() { refreshes += 1 }
-        func rememberedPaths(_ key: String) -> Set<String> { silentPaths }
-        func rememberPath(_ path: String, key: String, remembered: Bool) { silentPaths.insert(path) }
+        func rememberedPaths(_ key: String) -> Set<String> {
+            key == DefaultsKey.displayAudioIgnoredMutePaths ? ignoredMutePaths : silentPaths
+        }
+        func rememberPath(_ path: String, key: String, remembered: Bool) {
+            if key == DefaultsKey.displayAudioIgnoredMutePaths {
+                if remembered { ignoredMutePaths.insert(path) } else { ignoredMutePaths.remove(path) }
+            } else {
+                if remembered { silentPaths.insert(path) } else { silentPaths.remove(path) }
+            }
+        }
         func ddcProbe(_ code: UInt8, for id: UInt32, service: CFTypeRef, chip: UInt32,
                       attempts: Int = BrightnessSupport.ddcProbeAttempts(), whileCurrent: () -> Bool = { true }) -> DDCProbe {
             guard whileCurrent() else { return .dead }
             reads.append(code)
             attemptsPerRead.append(attempts)
             chips.append(chip)
+            readIDs.append(id)
             onRead?(code)
             if code == BrightnessSupport.audioVolumeCode {
                 return rejectVolumeRead ? .dead : .replied(current: raw, maximum: maximum)
@@ -246,10 +269,12 @@ enum DisplaySpeakerVolumeTests {
                 if !ignoreVolume { raw = value }
             } else if code == BrightnessSupport.audioMuteCode, nativeMuted != nil {
                 if (value == 2 && rejectUnmute) || (value == 1 && rejectMute) { return false }
-                if value != 1 || !ignoreMute { nativeMuted = value == 1 }
                 if value == 2 {
+                    if !ignoreUnmuteReadback && !muteReadOnly { nativeMuted = false }
                     if let volumeOnUnmute { raw = volumeOnUnmute }
                     afterUnmute?()
+                } else if !ignoreMute && !muteReadOnly {
+                    nativeMuted = value == 1
                 }
             } else { return false }
             let after = afterSend
@@ -259,7 +284,11 @@ enum DisplaySpeakerVolumeTests {
             return whileCurrent() || acceptPartialWrite
         }
         func finish() {
+            // A job that keeps scheduling another would hang the whole suite; stop there and say so.
+            var steps = 0
             while !workQueue.jobs.isEmpty || !audioOutputQueue.jobs.isEmpty || !DispatchQueue.main.jobs.isEmpty {
+                steps += 1
+                precondition(steps < 10_000, "the speaker queues never settled")
                 if !workQueue.jobs.isEmpty { workQueue.runOne() }
                 if !audioOutputQueue.jobs.isEmpty { audioOutputQueue.runOne() }
                 if !DispatchQueue.main.jobs.isEmpty { DispatchQueue.main.runOne() }
@@ -289,6 +318,23 @@ enum DisplaySpeakerVolumeTests {
         return service
     }
 
+    /// A second monitor on the same bus, with its own route and path. The fixture's DDC state is one
+    /// monitor's, so both answer with the same level; what tells them apart is the display id of each exchange.
+    @discardableResult
+    static func addMonitor(to service: Service, id: UInt32, path: String) -> BrightnessSupport.SpeakerTarget {
+        let endpoint = NSObject()
+        guard let probed = service.probeAudio(for: id, service: endpoint, chip: BrightnessSupport.chipAddress,
+                                              path: path, registryEntryID: 1) else {
+            preconditionFailure("the fixture monitor answers its probe")
+        }
+        service.audioRoutes[id] = AudioRoute(path: path, fingerprint: service.displayFingerprint, service: endpoint,
+                                             registryEntryID: 1, chipAddress: BrightnessSupport.chipAddress,
+                                             hasNativeMute: probed.hasNativeMute,
+                                             unmutesLeavingZero: probed.unmutesLeavingZero, muteVersion: probed.muteVersion)
+        service.displays.append(BrightnessDisplay(id: id, name: "Monitor \(id)", audio: probed.state))
+        return probed.state.target
+    }
+
     private static func discover(_ service: Service, chip: UInt32, registryEntryID: UInt64?, path: String = "port-a") {
         let endpoint = NSObject()
         if let probed = service.probeAudio(for: 7, service: endpoint, chip: chip, path: path,
@@ -296,10 +342,18 @@ enum DisplaySpeakerVolumeTests {
             service.audioRoutes[7] = AudioRoute(path: path, fingerprint: service.displayFingerprint,
                                                 service: endpoint, registryEntryID: registryEntryID,
                                                 chipAddress: chip, hasNativeMute: probed.hasNativeMute,
-                                                unmutesLeavingZero: probed.unmutesLeavingZero, muteVersion: probed.muteVersion)
+                                                unmutesLeavingZero: probed.unmutesLeavingZero,
+                                                muteVersion: probed.muteVersion)
             service.scannedAudio = true
             service.displays = [BrightnessDisplay(id: 7, name: "Monitor A", audio: probed.state)]
         }
+    }
+
+    /// Runs the discovery probe again, as a topology refresh does, keeping
+    /// the in-memory display and its mixer publication.
+    static func reprobe(_ service: Service, chip: UInt32 = BrightnessSupport.chipAddress,
+                        registryEntryID: UInt64? = 1, path: String = "port-a") {
+        discover(service, chip: chip, registryEntryID: registryEntryID, path: path)
     }
 
     private static func checkInterruptedDDCWrites(_ suite: TestSuite) {
@@ -893,6 +947,132 @@ enum DisplaySpeakerVolumeTests {
                      "a zero read during a failed unmute cannot establish native mute at the next scan")
     }
 
+    /// A monitor whose MCCS mute control accepts every write but keeps
+    /// reading muted (seen with a scalar 0x8D stuck at 1 of 2) must still be
+    /// drivable by volume, but only when the caller opts in and the level the
+    /// unmute left behind verifies under the unmute ceiling.
+    private static func checkReadOnlyNativeMute(_ suite: TestSuite) {
+        let volume = BrightnessSupport.audioVolumeCode
+        let mute = BrightnessSupport.audioMuteCode
+        var raw: UInt16 = 30
+        var writes: [Write] = []
+        var ignored = 0
+        var volumeOnUnmute: UInt16?
+        func apply(_ change: BrightnessSupport.SpeakerChange, optIn: Bool = true, ceiling: UInt16 = 100)
+            -> (level: BrightnessSupport.SpeakerLevel, muted: Bool?, accepted: Bool)? {
+            var needsUnmute = false
+            var confirmedZero = false
+            return BrightnessSupport.applySpeakerChange(
+                change, hasNativeMute: true, unmutesLeavingZero: false, muteVersion: 0x0201, hasEndpointID: true,
+                keySettings: MonitorVolumeKeySettings(stepPercent: 10), unmuteCeiling: { _ in ceiling },
+                canVerifyUnmute: { true }, needsUnmute: &needsUnmute, confirmedZeroUnmute: &confirmedZero,
+                onIgnoredNativeMute: optIn ? { ignored += 1 } : nil,
+                read: { code in
+                    if code == volume { return (raw, 100) }
+                    return code == mute ? (1, 2) : nil
+                },
+                write: { code, value in
+                    writes.append(Write(code, value))
+                    if code == volume { raw = value }
+                    if code == mute, value == BrightnessSupport.audioUnmutedValue, let volumeOnUnmute { raw = volumeOnUnmute }
+                    return value
+                })
+        }
+        let up = BrightnessSupport.SpeakerChange.step(levels: [{ $0 + 0.1 }], raises: true)
+        var result = apply(up)
+        suite.expect(result?.accepted == true && result?.muted == nil && result?.level.raw == 40 && raw == 40
+                     && ignored == 1 && writes == [Write(volume, 40), Write(mute, 2)],
+                     "a stuck mute reading after a verified unmute leaves the speakers on volume control")
+        raw = 30; writes = []; ignored = 0
+        result = apply(up, optIn: false)
+        suite.expect(result == nil && ignored == 0
+                     && writes == [Write(volume, 40), Write(mute, 2), Write(mute, 1)],
+                     "without the opt-in a stuck mute still fails the unmute and restores the mute")
+        raw = 30; writes = []; ignored = 0
+        result = apply(up, ceiling: 5)
+        suite.expect(result == nil && ignored == 0,
+                     "a level above the unmute ceiling never counts as an ignored mute")
+        raw = 30; writes = []; ignored = 0; volumeOnUnmute = 80
+        result = apply(up)
+        suite.expect(result == nil && ignored == 0,
+                     "firmware that restores its own level on unmute cannot pass as an ignored mute")
+        volumeOnUnmute = nil
+        raw = 30; writes = []; ignored = 0
+        result = apply(.set(volume: 0.2, muted: nil))
+        suite.expect(result?.accepted == true && result?.muted == nil && raw == 20 && ignored == 1,
+                     "a slider set on a stuck mute is accepted once its level verifies")
+        raw = 30; writes = []; ignored = 0
+        result = apply(.toggleMute)
+        suite.expect(result == nil && ignored == 0,
+                     "a mute toggle without a verified volume change never classifies 0x8D as read-only")
+    }
+
+    private static func checkReadOnlyNativeMuteService(_ suite: TestSuite) {
+        let volume = BrightnessSupport.audioVolumeCode
+        let mute = BrightnessSupport.audioMuteCode
+        let mixer = MixerOutputAdjustmentContract.Mixer()
+        let speakers = connect(mixer, raw: 30, muted: true)
+        speakers.muteReadOnly = true
+        speakers.monitorVolumeKeySettings = MonitorVolumeKeySettings(stepPercent: 10)
+        var done: [MixerOutputAdjustmentContract.Mixer.OutputKeyResult] = []
+        mixer.requestOutputStep(level: { $0 + 0.1 }, raises: true) { done.append($0) }
+        speakers.finish()
+        suite.expect(done == [.applied] && speakers.writes == [Write(volume, 40), Write(mute, 2)]
+                     && speakers.displays.first?.audio?.volume == 0.4 && speakers.displays.first?.audio?.muted == nil
+                     && speakers.ignoredNativeMutes["port-a"] != nil
+                     && speakers.ignoredMutePaths.contains("port-a") && speakers.refreshes == 0,
+                     "volume up on a read-only mute raises the level, persists the verdict and keeps the speakers listed")
+        speakers.writes = []
+        var reads: [UInt8] = []
+        speakers.onRead = { reads.append($0) }
+        mixer.requestOutputStep(level: { $0 + 0.1 }, raises: true) { done.append($0) }
+        speakers.finish()
+        suite.expect(done == [.applied, .applied] && speakers.writes == [Write(volume, 50)] && !reads.contains(mute)
+                     && speakers.displays.first?.audio?.volume == 0.5,
+                     "once the mute is known to be ignored, later keys neither write nor read 0x8D")
+
+        // Across a restart/new endpoint on the same hardware path, persisted ignored-mute
+        // reports the real volume immediately on startup instead of a stuck mute.
+        speakers.connectedSpeakerEndpointID = 2
+        speakers.audioRoutes[7] = nil
+        let probedAwake = speakers.probeAudio(for: 7, service: NSObject(), chip: BrightnessSupport.chipAddress,
+                                              path: "port-a", registryEntryID: 2)
+        suite.expect(probedAwake?.hasNativeMute == false && probedAwake?.state.volume == 0.5
+                     && probedAwake?.state.muted == nil,
+                     "startup probe on a persisted read-only mute path reports the real volume immediately")
+        // Self-healing: if 0x8D ever reports unmuted (e.g. after firmware update), re-enable native mute.
+        speakers.ignoredNativeMutes.removeAll()
+        speakers.nativeMuted = false
+        let probedHealed = speakers.probeAudio(for: 7, service: NSObject(), chip: BrightnessSupport.chipAddress,
+                                               path: "port-a", registryEntryID: 2)
+        suite.expect(probedHealed?.hasNativeMute == true && probedHealed?.state.muted == false
+                     && !speakers.ignoredMutePaths.contains("port-a"),
+                     "a persisted ignored-mute path self-heals if 0x8D later reports unmuted")
+        // A different monitor path must still prove its own ignored mute.
+        speakers.nativeMuted = true
+        let probedOther = speakers.probeAudio(for: 7, service: NSObject(), chip: BrightnessSupport.chipAddress,
+                                              path: "other-monitor|port-a", registryEntryID: 3)
+        suite.expect(probedOther?.hasNativeMute == true && probedOther?.state.muted == true,
+                     "a different monitor path must prove its own ignored mute")
+
+        // A monitor that was previously observed unmuted has a working mute control:
+        // a later failed unmute must not permanently disable native mute.
+        let working = connect(mixer, raw: 40, muted: false)
+        working.monitorVolumeKeySettings = MonitorVolumeKeySettings(stepPercent: 10)
+        mixer.requestOutputMuteToggle()
+        working.finish()
+        suite.expect(working.nativeMuted == true && working.observedNativeUnmutes["port-a"] != nil,
+                     "a working mute control remembers that it previously read unmuted")
+        working.muteReadOnly = true
+        working.writes = []
+        var workingDone: MixerOutputAdjustmentContract.Mixer.OutputKeyResult?
+        mixer.requestOutputStep(level: { $0 + 0.1 }, raises: true) { workingDone = $0 }
+        working.finish()
+        suite.expect(workingDone == .unconfirmed && working.ignoredNativeMutes["port-a"] == nil
+                     && working.writes == [Write(volume, 50), Write(mute, 2), Write(mute, 1)],
+                     "a transient unmute failure on a working mute control never disables native mute")
+    }
+
     private final class Panel: NSPanel {
         var shown = true
         var covered = false
@@ -1253,6 +1433,8 @@ enum DisplaySpeakerVolumeTests {
         checkSliderFeedbackOutput(suite)
         checkSliderOutputBeforeObserverUpdate(suite)
         checkSliderEndpointChanges(suite)
+        checkReadOnlyNativeMute(suite)
+        checkReadOnlyNativeMuteService(suite)
         let mixer = MixerOutputAdjustmentContract.Mixer()
         let mute = BrightnessSupport.audioMuteCode
         for startsMuted in [false, true] {
@@ -1277,6 +1459,14 @@ enum DisplaySpeakerVolumeTests {
             suite.expect(speakers.displays.first?.audio?.volume == 0.4 && mixer.systemOutputMuted == nil
                          && speakers.writes.isEmpty,
                          "an unsupported or reserved audio reply cannot authorize mute")
+        }
+        for maximum: UInt16 in [2, 0xff] {
+            let speakers = connect(mixer, raw: 0, unmutedReads: 0, muteMaximum: maximum)
+            mixer.requestOutputAdjustment(volume: 0.05)
+            speakers.finish()
+            suite.expect(speakers.writes == [Write(BrightnessSupport.audioVolumeCode, 5), Write(mute, 2)]
+                         && mixer.systemOutputVolume == 0.05 && mixer.systemOutputMuted == nil,
+                         "a zero mute reply with a maximum of 2 or 255 releases the latch when leaving zero")
         }
         for (image, maximum): (UInt8, UInt16) in [(1, 2), (0, 0x0200), (0, 0xffff)] {
             let speakers = connect(mixer, raw: 0, unmutedReads: 0, muteImageByte: image, muteMaximum: maximum)
@@ -1571,7 +1761,9 @@ enum DisplaySpeakerVolumeTests {
                      && SettingsBackupSupport.exportKeys().contains(DefaultsKey.displayVolumeKeysEnabled),
                      "the speaker volume switches travel in a settings backup")
         suite.expect(SettingsBackupSupport.machineStateKeys.contains(DefaultsKey.displayAudioSilentPaths)
-                     && !SettingsBackupSupport.exportKeys().contains(DefaultsKey.displayAudioSilentPaths),
+                     && !SettingsBackupSupport.exportKeys().contains(DefaultsKey.displayAudioSilentPaths)
+                     && SettingsBackupSupport.machineStateKeys.contains(DefaultsKey.displayAudioIgnoredMutePaths)
+                     && !SettingsBackupSupport.exportKeys().contains(DefaultsKey.displayAudioIgnoredMutePaths),
                      "a monitor's silent-speaker memory stays on this Mac")
     }
 }

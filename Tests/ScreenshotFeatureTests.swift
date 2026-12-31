@@ -75,7 +75,7 @@ enum ScreenshotFeatureTests {
         suite.expect(copyRetry.record(for: retryCaptureID, availableRecords: [copyRecord]) == nil,
                      "successful copying clears the pending retry")
 
-        let uploadDefaultsName = "com.vorssaint.tests.screenshot-upload.\(UUID().uuidString)"
+        let uploadDefaultsName = "com.noctier.tests.screenshot-upload.\(UUID().uuidString)"
         let uploadDefaults = UserDefaults(suiteName: uploadDefaultsName)!
         defer { uploadDefaults.removePersistentDomain(forName: uploadDefaultsName) }
         suite.expect(ScreenshotShareDuration.saved(in: uploadDefaults) == .oneHour,
@@ -129,7 +129,7 @@ enum ScreenshotFeatureTests {
         let protectedScreenshotWindows: Set<CGWindowID> = [12, 99]
         suite.expect(Defaults.registeredDefaults[DefaultsKey.screenshotHideVorssaintWindows]
                 as? Bool == true,
-               "screenshots hide Vorssaint windows by default")
+               "screenshots hide Noctier windows by default")
         suite.expect(SettingsBackupSupport.exportKeys().contains(
             DefaultsKey.screenshotHideVorssaintWindows),
                "the screenshot window visibility preference travels in backups")
@@ -158,7 +158,7 @@ enum ScreenshotFeatureTests {
                 contentWindowIDs: contentWindows,
                 honoursVisibilityPreference: true)
         ) == workflowWindows,
-        "showing Vorssaint windows leaves an editor and a pin in the capture")
+        "showing Noctier windows leaves an editor and a pin in the capture")
         suite.expect(ScreenshotCapturePolicy.canPickWindow(
             13,
             isOwnWindow: true,
@@ -167,19 +167,19 @@ enum ScreenshotFeatureTests {
                 workflowWindowIDs: workflowWindows,
                 contentWindowIDs: contentWindows,
                 honoursVisibilityPreference: true)
-        ), "a pinned capture can be picked while Vorssaint windows are shown")
+        ), "a pinned capture can be picked while Noctier windows are shown")
         suite.expect(ScreenshotCapturePolicy.excludedWindowIDs(
             hideVorssaintWindows: true,
             ownWindowIDs: ownScreenshotWindows,
             protectedWindowIDs: protectedScreenshotWindows
         ) == ownScreenshotWindows,
-        "screenshot hiding Vorssaint excludes every own window")
+        "screenshot hiding Noctier excludes every own window")
         suite.expect(ScreenshotCapturePolicy.excludedWindowIDs(
             hideVorssaintWindows: false,
             ownWindowIDs: ownScreenshotWindows,
             protectedWindowIDs: protectedScreenshotWindows
         ) == [12],
-        "screenshot keeps protected windows excluded while Vorssaint is visible")
+        "screenshot keeps protected windows excluded while Noctier is visible")
         suite.expect(ScreenshotCapturePolicy.canPickWindow(
             7,
             isOwnWindow: false,
@@ -191,13 +191,13 @@ enum ScreenshotFeatureTests {
             isOwnWindow: true,
             hideVorssaintWindows: true,
             protectedWindowIDs: protectedScreenshotWindows
-        ), "screenshot cannot pick a Vorssaint window while hiding them")
+        ), "screenshot cannot pick a Noctier window while hiding them")
         suite.expect(ScreenshotCapturePolicy.canPickWindow(
             11,
             isOwnWindow: true,
             hideVorssaintWindows: false,
             protectedWindowIDs: protectedScreenshotWindows
-        ), "screenshot can pick an ordinary Vorssaint window when visible")
+        ), "screenshot can pick an ordinary Noctier window when visible")
         suite.expect(!ScreenshotCapturePolicy.canPickWindow(
             12,
             isOwnWindow: true,
@@ -958,7 +958,7 @@ enum ScreenshotFeatureTests {
                 && !persistentPolicy.takesFocus && persistentPolicy.closesOnCollapse
                 && persistentPolicy.showsDismissButton,
                "preview presentation keeps timed focus behavior while persistent confirmations stay dismissible without taking focus")
-        let focusDefaultsDomain = "com.vorssaint.tests.screenshot-preview-focus.\(UUID().uuidString)"
+        let focusDefaultsDomain = "com.noctier.tests.screenshot-preview-focus.\(UUID().uuidString)"
         let focusDefaults = UserDefaults(suiteName: focusDefaultsDomain)!
         defer { focusDefaults.removePersistentDomain(forName: focusDefaultsDomain) }
         focusDefaults.set(true, forKey: DefaultsKey.screenshotPreviewTakesFocus)
@@ -1007,7 +1007,7 @@ enum ScreenshotFeatureTests {
                                                               confirmationEnabled: false),
                "automatic actions honor confirmation preferences while failed or partial actions still expose recovery controls")
         // The decision route makes after the action ran, read from settings.
-        let routeDefaultsDomain = "com.vorssaint.tests.screenshot-preview-route.\(UUID().uuidString)"
+        let routeDefaultsDomain = "com.noctier.tests.screenshot-preview-route.\(UUID().uuidString)"
         let routeDefaults = UserDefaults(suiteName: routeDefaultsDomain)!
         defer { routeDefaults.removePersistentDomain(forName: routeDefaultsDomain) }
         func routePreview(_ action: ScreenshotDefaultAction, saved: Bool = false,
@@ -1104,7 +1104,7 @@ enum ScreenshotFeatureTests {
         suite.expect(!ScreenshotSupport.selectionAcceptsPointerInput(sessionIsOver: true,
                                                                capturePending: true),
                "both at once still ignores the pointer")
-        let captureMenuSuite = "com.vorssaint.tests.capture-menu.\(UUID().uuidString)"
+        let captureMenuSuite = "com.noctier.tests.capture-menu.\(UUID().uuidString)"
         let captureMenuDefaults = UserDefaults(suiteName: captureMenuSuite)!
         defer { captureMenuDefaults.removePersistentDomain(forName: captureMenuSuite) }
         for tool in ScreenCaptureTool.allCases {
@@ -1222,15 +1222,16 @@ enum ScreenshotFeatureTests {
                     selected: .screenshot,
                     isAvailable: { _ in false }),
                "a capture result is routed only while its selected feature remains installed")
-        suite.expect(ScreenCaptureTool.allCases.map(\.shortcutKey) == ["1", "2", "3", "4", "5", "6"]
-                && ScreenCaptureTool.matchingShortcut("1") == .screenshot
-                && ScreenCaptureTool.matchingShortcut("2") == .recording
-                && ScreenCaptureTool.matchingShortcut("3") == .text
-                && ScreenCaptureTool.matchingShortcut("4") == .color
-                && ScreenCaptureTool.matchingShortcut("5") == .scrolling
-                && ScreenCaptureTool.matchingShortcut("6") == .qr
-                && ScreenCaptureTool.matchingShortcut("7") == nil,
-               "number keys select the same capture mode shown in the chooser")
+        let captureTools = ScreenCaptureTool.allCases
+        let withoutText = captureTools.filter { $0 != .text }
+        suite.expect(captureTools.compactMap { $0.shortcutKey(in: captureTools) } == ["1", "2", "3", "4", "5", "6"]
+                && withoutText.compactMap { $0.shortcutKey(in: withoutText) } == ["1", "2", "3", "4", "5"]
+                && ScreenCaptureTool.matchingShortcut("3", in: withoutText) == .color
+                && ScreenCaptureTool.matchingShortcut("4", in: withoutText) == .scrolling
+                && ScreenCaptureTool.matchingShortcut("5", in: withoutText) == .qr
+                && ScreenCaptureTool.matchingShortcut("6", in: withoutText) == nil
+                && ScreenCaptureTool.matchingShortcut("1", in: []) == nil,
+               "number keys follow available capture tools without gaps")
         suite.expect(ScreenCaptureTool.available(isAvailable: { $0 == .screenshot })
                 == [.screenshot, .scrolling]
                 && ScreenCaptureTool.scrolling.feature == .screenshot,
@@ -1308,7 +1309,7 @@ enum ScreenshotFeatureTests {
                 && shownWindowPolicies[.screenshot]?.keepsContentWindowsOut == false
                 && shownWindowPolicies[.text]?.keepsContentWindowsOut == false
                 && shownWindowPolicies[.color]?.keepsContentWindowsOut == false,
-               "only recording keeps editors and pins out while Vorssaint windows are shown")
+               "only recording keeps editors and pins out while Noctier windows are shown")
         suite.expect(shownWindowPolicies[.recording].map { recording in
             [ScreenCaptureTool.screenshot, .text, .color].allSatisfy { tool in
                 guard let other = shownWindowPolicies[tool] else { return false }
@@ -1330,7 +1331,7 @@ enum ScreenshotFeatureTests {
                 screenshotHideVorssaintWindows: true)
         }
         suite.expect(hiddenWindowPolicies.allSatisfy(\.keepsContentWindowsOut),
-               "hiding Vorssaint windows keeps editors and pins out of every tool")
+               "hiding Noctier windows keeps editors and pins out of every tool")
         suite.expect(ScreenshotSupport.captureGuideIsVisible(pointerOnDisplay: true,
                                                        selectionInProgress: false,
                                                        capturePending: false)
@@ -1739,6 +1740,47 @@ enum ScreenshotFeatureTests {
         suite.expect(largeCaptureWindow.width <= 1470 * 0.90
                 && largeCaptureWindow.height <= 956 * 0.88,
                "a large screenshot editor stays inside the visible display")
+        suite.expect(ScreenshotSupport.clampedEditorZoom(0.001) == 0.05
+                && ScreenshotSupport.clampedEditorZoom(0.5) == 0.5
+                && ScreenshotSupport.clampedEditorZoom(9) == 3
+                && ScreenshotSupport.clampedEditorZoom(.nan) == 0.05
+                && ScreenshotSupport.clampedEditorZoom(.infinity) == 3,
+               "editor zoom stays inside its supported range, including invalid input")
+        func wheelFactor(_ delta: CGFloat, control: Bool = false, shift: Bool = false,
+                         option: Bool = false, command: Bool = false,
+                         plainWheelZoom: Bool = false) -> CGFloat? {
+            ScreenshotSupport.editorWheelZoomFactor(
+                scrollingDeltaY: delta, control: control, shift: shift, option: option,
+                command: command, plainWheelZoom: plainWheelZoom)
+        }
+        suite.expect(wheelFactor(10, control: true) != nil
+                && wheelFactor(10, control: true, shift: true) != nil
+                && wheelFactor(10) == nil
+                && wheelFactor(10, plainWheelZoom: true) != nil
+                && wheelFactor(10, shift: true, plainWheelZoom: true) == nil
+                && wheelFactor(10, option: true, plainWheelZoom: true) == nil
+                && wheelFactor(10, command: true, plainWheelZoom: true) == nil,
+               "control-scroll always zooms and plain wheel zoom stays opt-in without stealing pan modifiers")
+        suite.expectClose(wheelFactor(100, control: true) ?? 0, 1.336,
+               "large wheel deltas clamp the zoom-in step")
+        suite.expectClose(wheelFactor(-100, control: true) ?? 0, 0.664,
+               "large wheel deltas clamp the zoom-out step")
+        suite.expect(wheelFactor(0, control: true) == 1 && wheelFactor(.nan, control: true) == 1,
+               "empty or invalid control-wheel events are consumed without changing zoom")
+        suite.expect(wheelFactor(0, plainWheelZoom: true) == nil
+                && wheelFactor(.nan, plainWheelZoom: true) == nil,
+               "a plain wheel with no vertical delta is a horizontal scroll and keeps panning")
+        suite.expect(ScreenshotSupport.editorWheelDelta(
+                scrollingDelta: 2, lineDelta: 5, fixedPointDelta: 7) == 2
+                && ScreenshotSupport.editorWheelDelta(
+                    scrollingDelta: 0, lineDelta: 0, fixedPointDelta: 0.25) == 0.25
+                && ScreenshotSupport.editorWheelDelta(
+                    scrollingDelta: 0, lineDelta: -1, fixedPointDelta: 0) == -1
+                && ScreenshotSupport.editorWheelDelta(
+                    scrollingDelta: .nan, lineDelta: 0, fixedPointDelta: 0) == 0
+                && ScreenshotSupport.editorWheelDelta(
+                    scrollingDelta: 0, lineDelta: 0, fixedPointDelta: 0) == 0,
+               "sub-notch mouse movement from the fixed-point and line fields still zooms the editor")
         typealias RailLayout = ScreenshotSupport.ToolRailLayout
         let railTools = ScreenshotSupport.Tool.editorTools.count
         func railFits(_ layout: RailLayout, toolCount: Int, height: CGFloat) -> Bool {
@@ -3136,11 +3178,11 @@ enum ScreenshotFeatureTests {
                "backdrop style and presets register empty")
 
         // Watermark: the mark of your own that rides along every capture.
-        let textMark = ScreenshotSupport.WatermarkStyle(kind: .text, text: "  Vorssaint  ",
+        let textMark = ScreenshotSupport.WatermarkStyle(kind: .text, text: "  Noctier  ",
                                                         color: "blue", anchor: .topLeading,
                                                         size: 0.5, opacity: 0.3, rotation: 30)
         let markRoundTrip = ScreenshotSupport.WatermarkStyle.decoded(textMark.encoded())
-        suite.expect(markRoundTrip == textMark.sanitized() && markRoundTrip.text == "Vorssaint"
+        suite.expect(markRoundTrip == textMark.sanitized() && markRoundTrip.text == "Noctier"
                 && markRoundTrip.anchor == .topLeading && markRoundTrip.rotation == 30,
                "a watermark style round-trips through JSON, trimmed")
         suite.expect(ScreenshotSupport.WatermarkStyle.decoded(nil).kind == .none
@@ -3550,7 +3592,7 @@ enum ScreenshotFeatureTests {
                 }
             }
             GlobalShortcut.refreshLayoutLabels()
-            let suiteName = "com.vorssaint.tests.editor-bindings.\(UUID().uuidString)"
+            let suiteName = "com.noctier.tests.editor-bindings.\(UUID().uuidString)"
             let prefs = UserDefaults(suiteName: suiteName)!
             defer { prefs.removePersistentDomain(forName: suiteName) }
             prefs.set(false, forKey: DefaultsKey.screenshotToolShortcutsEnabled)
@@ -3796,6 +3838,9 @@ enum ScreenshotFeatureTests {
                 && Defaults.registeredDefaults[
                     DefaultsKey.screenshotLoupeSteppedZoomByDefault] as? Bool == false,
                "magnifier zoom preferences preserve the original behavior by default")
+        suite.expect(Defaults.registeredDefaults[DefaultsKey.screenshotEditorWheelZoom] as? Bool == false
+                && SettingsBackupSupport.exportKeys().contains(DefaultsKey.screenshotEditorWheelZoom),
+               "plain wheel zoom in the screenshot editor ships off and travels in settings backups")
         suite.expect(Defaults.registeredDefaults[DefaultsKey.screenshotToolShortcutsEnabled] as? Bool == true,
                "screenshot number shortcuts ship enabled")
         suite.expect(Defaults.registeredDefaults[DefaultsKey.screenshotPreviewPosition] as? String == "",
@@ -3812,7 +3857,7 @@ enum ScreenshotFeatureTests {
         suite.expect(Defaults.registeredDefaults[DefaultsKey.screenshotAddToShelf] as? Bool == false
                 && SettingsBackupSupport.exportKeys().contains(DefaultsKey.screenshotAddToShelf),
                "adding captures to the shelf ships off and travels in settings backups")
-        let captureShelfSuite = "com.vorssaint.tests.capture-shelf.\(UUID().uuidString)"
+        let captureShelfSuite = "com.noctier.tests.capture-shelf.\(UUID().uuidString)"
         let captureShelfDefaults = UserDefaults(suiteName: captureShelfSuite)!
         defer { captureShelfDefaults.removePersistentDomain(forName: captureShelfSuite) }
         func capturesGoToShelf(option: Bool, installed: Bool, on: Bool) -> Bool {
@@ -3880,7 +3925,7 @@ enum ScreenshotFeatureTests {
             developerOverride: "https://test.example/")
         suite.expect(testShareEndpoint.absoluteString == "https://test.example"
                 && ScreenshotSharingSupport.endpoint(
-                    bundleIdentifier: "com.vorssaint.utils",
+                    bundleIdentifier: "com.noctier.app",
                     developerOverride: "https://test.example").absoluteString
                     == ScreenshotSharingSupport.productionEndpoint.absoluteString
                 && ScreenshotSharingSupport.endpoint(
@@ -4205,10 +4250,10 @@ enum ScreenshotFeatureTests {
 
         // Muting every microphone, not just the one the Mac is set to: an app
         // pointed at a device of its own has to go silent too.
-        suite.expect(MicMuteSupport.isOwnDevice(name: "Vorssaint Mixer")
-                && MicMuteSupport.isOwnDevice(name: "Vorssaint AirPlay")
-                && MicMuteSupport.isOwnDevice(name: "Vorssaint Island Levels")
-                && MicMuteSupport.isOwnDevice(name: "Vorssaint Recorder")
+        suite.expect(MicMuteSupport.isOwnDevice(name: "Noctier Mixer")
+                && MicMuteSupport.isOwnDevice(name: "Noctier AirPlay")
+                && MicMuteSupport.isOwnDevice(name: "Noctier Island Levels")
+                && MicMuteSupport.isOwnDevice(name: "Noctier Recorder")
                 && !MicMuteSupport.isOwnDevice(name: "MacBook Air Microphone"),
                "the mute skips the app's own aggregate devices and no other")
         suite.expect(!MicMuteSupport.shouldSaveVolume(nil)
@@ -4509,7 +4554,7 @@ enum ScreenshotFeatureTests {
 
             let partial = Data("bplist00".utf8)
             let result = partial.withUnsafeBytes {
-                setxattr(cache.path, "com.vorssaint.utils.copiedScreenshots",
+                setxattr(cache.path, "com.noctier.app.copiedScreenshots",
                          $0.baseAddress, $0.count, 0, 0)
             }
             suite.expect(result == 0, "the disposable directory accepts an incomplete index")
@@ -4633,12 +4678,12 @@ enum ScreenshotFeatureTests {
                 hideVorssaintWindows: true, ownWindowIDs: ownWindows,
                 protectedWindowIDs: protected, islandWindowIDs: visible)
             suite.expect(hidden == ownWindows.subtracting(visible),
-                         "hiding Vorssaint windows leaves the shown island in (capture tool: \(tool))")
+                         "hiding Noctier windows leaves the shown island in (capture tool: \(tool))")
             let kept = ScreenshotCapturePolicy.excludedWindowIDs(
                 hideVorssaintWindows: false, ownWindowIDs: ownWindows,
                 protectedWindowIDs: protected, islandWindowIDs: visible)
             suite.expect(kept == protected,
-                         "showing Vorssaint windows still keeps the capture interface out (capture tool: \(tool))")
+                         "showing Noctier windows still keeps the capture interface out (capture tool: \(tool))")
         }
         // Watch reads an area and must never see the island, whatever the preference says.
         suite.expect(ScreenshotCapturePolicy.excludedWindowIDs(

@@ -96,6 +96,8 @@ enum MediaFailure: Equatable {
     case gifTooLong(maxSeconds: Int)
     case targetTooSmall
     case watermarkUnavailable
+    /// Accurate recognition failed here and in a fresh process (issue #3844).
+    case recognitionNeedsRestart
     case cancelled
     case failed(String)
 }
@@ -165,6 +167,8 @@ final class MediaWorkspaceSelection: ObservableObject {
     @Published var outputURL: URL?
     @Published var outputWasChosenManually = false
     @Published var tool: MediaTool?
+    @Published var modalPanel: NSSavePanel?
+    weak var inputPanel: NSOpenPanel?
     @Published var trimStart = 0.0
     @Published var trimEnd = 0.0
     @Published fileprivate(set) var state: MediaServiceState = .idle
@@ -187,13 +191,14 @@ final class MediaService: ObservableObject {
 
     @Published private(set) var state: MediaServiceState = .idle
 
-    private let queue = DispatchQueue(label: "com.vorssaint.media", qos: .userInitiated)
+    private let queue = DispatchQueue(label: "com.noctier.media", qos: .userInitiated)
     private let lock = NSLock()
     private var operationID: UUID?
     private var workspace: MediaWorkspaceSelection?
     private var token: MediaCancellationToken?
     private var activeProcess: Process?
     private var activeVisionRequest: VNRequest?
+    private var activeRecognitionHelper: BoundedProcessCancellation?
 
     private let replacesExistingOutputs: Bool
 
@@ -222,12 +227,14 @@ final class MediaService: ObservableObject {
             else { activeProcess.terminate() }
         }
         activeVisionRequest?.cancel()
+        activeRecognitionHelper?.cancel()
         // A queued progress update or stop must never replace a newer job.
         let id = UUID()
         operationID = id
         token = nil
         activeProcess = nil
         activeVisionRequest = nil
+        activeRecognitionHelper = nil
         lock.unlock()
         publish(state, operationID: id)
     }
@@ -537,7 +544,6 @@ final class MediaService: ObservableObject {
         guard let frameCount = MediaSupport.safeGIFFrameCount(duration: trim.duration, fps: fps) else {
             throw MediaFailureBox(.gifTooLong(maxSeconds: MediaSupport.maximumGIFDuration(fps: fps)))
         }
-        let delay = 1 / fps
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
         generator.requestedTimeToleranceBefore = .zero
@@ -567,7 +573,7 @@ final class MediaService: ObservableObject {
             let resized = resize(image, maxDimension: width) ?? image
             CGImageDestinationAddImage(destination, resized, [
                 kCGImagePropertyGIFDictionary: [
-                    kCGImagePropertyGIFDelayTime: delay,
+                    kCGImagePropertyGIFDelayTime: MediaSupport.gifFrameDelay(index: index, fps: fps),
                 ],
                 kCGImageDestinationLossyCompressionQuality: MediaSupport.sanitizedQuality(options.quality),
             ] as CFDictionary)
@@ -741,7 +747,7 @@ final class MediaService: ObservableObject {
                 kCGImageDestinationLossyCompressionQuality: MediaSupport.sanitizedQuality(options.quality),
             ]
             if !options.stripMetadata {
-                outputProperties.merge(sanitizedImageProperties(properties, image: image)) { current, _ in current }
+                outputProperties.merge(MediaSupport.sanitizedImageProperties(properties, image: image)) { current, _ in current }
             }
             CGImageDestinationAddImage(destination, image, outputProperties as CFDictionary)
             guard CGImageDestinationFinalize(destination) else { throw MediaFailureBox(.unsupported) }
@@ -766,20 +772,25 @@ final class MediaService: ObservableObject {
         }
         try checkCancellation(token)
         publish(.running(progress: 0.2, message: "ocr"), operationID: operationID)
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = options.accurate ? .accurate : .fast
-        request.usesLanguageCorrection = options.languageCorrection
-        if let supported = try? request.supportedRecognitionLanguages(), !supported.isEmpty {
-            let desired = options.recognitionLanguages.filter { supported.contains($0) }
-            if !desired.isEmpty { request.recognitionLanguages = desired }
+        let helper = BoundedProcessCancellation()
+        let settings = TextRecognitionSettings(accurate: options.accurate,
+                                               languageCorrection: options.languageCorrection,
+                                               automaticallyDetectsLanguage: false,
+                                               languages: options.recognitionLanguages)
+        let lines: [TextRecognitionLine]
+        do {
+            lines = try TextRecognitionRecovery.recognize(image,
+                                                          settings: settings,
+                                                          attach: { [weak self] request in
+                try self?.setActiveVisionRequest(request, operationID: operationID, token: token,
+                                                 helper: helper)
+            }, cancellation: helper)
+        } catch TextRecognitionFailure.restartNeeded {
+            try checkCancellation(token)
+            throw MediaFailureBox(.recognitionNeedsRestart)
         }
-        try setActiveVisionRequest(request, operationID: operationID, token: token)
-        let handler = VNImageRequestHandler(cgImage: image, options: [:])
-        try handler.perform([request])
         try checkCancellation(token)
-        let text = (request.results ?? [])
-            .compactMap { $0.topCandidates(1).first?.string }
-            .joined(separator: "\n")
+        let text = lines.map(\.text).joined(separator: "\n")
         if let outputURL {
             let stagedOutputURL = try stagedOutput(inputURL: inputURL, outputURL: outputURL)
             defer { MediaSupport.discardStagedOutput(stagedOutputURL) }
@@ -1138,14 +1149,6 @@ final class MediaService: ObservableObject {
         return try result.get()
     }
 
-    private func sanitizedImageProperties(_ properties: [CFString: Any], image: CGImage) -> [CFString: Any] {
-        var clean = properties
-        clean.removeValue(forKey: kCGImagePropertyOrientation)
-        clean[kCGImagePropertyPixelWidth] = image.width
-        clean[kCGImagePropertyPixelHeight] = image.height
-        return clean
-    }
-
     /// CGImageDestination accepts com.adobe.pdf but ignores the lossy quality,
     /// embedding the bitmap losslessly. Re-encoding as JPEG at the chosen
     /// quality and drawing that image into a PDF context makes Quartz embed
@@ -1208,13 +1211,15 @@ final class MediaService: ObservableObject {
 
     private func setActiveVisionRequest(_ request: VNRequest,
                                         operationID: UUID,
-                                        token: MediaCancellationToken) throws {
+                                        token: MediaCancellationToken,
+                                        helper: BoundedProcessCancellation) throws {
         lock.lock()
         defer { lock.unlock() }
         guard self.operationID == operationID, !token.isCancelled else {
             throw MediaFailureBox(.cancelled)
         }
         activeVisionRequest = request
+        activeRecognitionHelper = helper
     }
 
     private func publish(_ state: MediaServiceState, operationID id: UUID) {
@@ -1228,6 +1233,7 @@ final class MediaService: ObservableObject {
                 self.token = nil
                 self.activeProcess = nil
                 self.activeVisionRequest = nil
+                self.activeRecognitionHelper = nil
                 self.workspace = nil
             }
             self.lock.unlock()

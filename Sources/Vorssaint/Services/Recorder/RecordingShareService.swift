@@ -19,26 +19,12 @@ final class RecordingShareService: ObservableObject {
 
     @Published private(set) var records: [RecordingShareRecord] = []
 
-    private let session: URLSession
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
     private var expiryRefresh: DispatchWorkItem?
     private var removedRecordIDs = Set<String>()
 
     private init() {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.urlCache = nil
-        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-        configuration.httpCookieAcceptPolicy = .never
-        configuration.httpShouldSetCookies = false
-        configuration.timeoutIntervalForRequest = 180
-        configuration.timeoutIntervalForResource = 300
-        configuration.waitsForConnectivity = false
-        session = URLSession(configuration: configuration)
-        // An expiry that came due during sleep never triggers its timer: the
-        // deadline below is armed on a clock that stops with the Mac, so a link
-        // that ran out overnight stays listed as live for as long as the Mac
-        // slept. Waking up recomputes and catches the miss.
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification,
             object: nil, queue: .main) { [weak self] _ in
@@ -89,63 +75,45 @@ final class RecordingShareService: ObservableObject {
               bytes <= RecordingSharingSupport.maximumUploadBytes
         else { throw RecordingShareError.invalidArtifact }
 
-        let serviceEndpoint = endpoint
-        guard let url = RecordingSharingSupport.uploadURL(endpoint: serviceEndpoint,
-                                                          duration: duration)
-        else { throw RecordingShareError.invalidEndpoint }
-
+        // Local-first: save recording to ~/Pictures/Noctier/Captures with zero remote uploads.
+        let directory = ScreenshotSharingSupport.localCapturesDirectory
         do {
-            try saveRecords(normalizedRecords(try loadRecords() + records))
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         } catch {
             throw RecordingShareError.localStorage
         }
 
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("video/mp4", forHTTPHeaderField: "Content-Type")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
-        request.setValue(String(bytes), forHTTPHeaderField: "Content-Length")
-
-        let data: Data
-        let response: URLResponse
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        let shortID = String(UUID().uuidString.prefix(8)).lowercased()
+        let ext = file.pathExtension.isEmpty ? "mp4" : file.pathExtension
+        let filename = "Noctier-Recording-\(formatter.string(from: Date()))-\(shortID).\(ext)"
+        let destination = directory.appendingPathComponent(filename, isDirectory: false)
         do {
-            (data, response) = try await session.upload(for: request, fromFile: file)
+            try FileManager.default.copyItem(at: file, to: destination)
         } catch {
-            throw RecordingShareError.unavailable
+            throw RecordingShareError.localStorage
         }
-        guard let http = response as? HTTPURLResponse else {
-            throw RecordingShareError.invalidResponse
-        }
-        guard http.statusCode == 201 else {
-            throw http.statusCode == 429 || http.statusCode == 503 || http.statusCode == 507
-                ? RecordingShareError.unavailable
-                : RecordingShareError.rejected
-        }
-        guard data.count <= 64 * 1_024,
-              let decoded = try? decoder.decode(RecordingShareResponse.self, from: data),
-              let record = RecordingSharingSupport.record(response: decoded,
-                                                           endpoint: serviceEndpoint)
-        else { throw RecordingShareError.invalidResponse }
+
+        let record = RecordingShareRecord(
+            id: filename,
+            endpoint: directory,
+            expiresAt: Date().addingTimeInterval(TimeInterval(duration.rawValue)),
+            deleteToken: "local"
+        )
 
         removedRecordIDs.remove(record.id)
-        let updated = normalizedRecords(records + [record])
-        do {
-            try saveRecords(updated)
-        } catch {
-            if (try? await deleteRemote(record)) != nil {
-                removedRecordIDs.insert(record.id)
-                throw RecordingShareError.localStorage
-            }
-        }
+        let updated = normalizedRecords(((try? loadRecords()) ?? []) + records + [record])
+        try? saveRecords(updated)
         records = updated
         scheduleExpiryRefresh()
+        NSWorkspace.shared.activateFileViewerSelecting([destination])
         return record
     }
 
     func delete(_ record: RecordingShareRecord) async throws {
-        if record.expiresAt > Date() {
-            try await deleteRemote(record)
+        if record.endpoint.isFileURL {
+            try? FileManager.default.removeItem(at: record.url)
         }
         removedRecordIDs.insert(record.id)
         let stored = try? loadRecords()
@@ -162,26 +130,8 @@ final class RecordingShareService: ObservableObject {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.declareVorssaintSource()
-        return pasteboard.setString(url.absoluteString, forType: .string)
-    }
-
-    private func deleteRemote(_ record: RecordingShareRecord) async throws {
-        let url = record.endpoint.appendingPathComponent("v1", isDirectory: true)
-            .appendingPathComponent("recordings", isDirectory: true)
-            .appendingPathComponent(record.id, isDirectory: false)
-        var request = URLRequest(url: url)
-        request.httpMethod = "DELETE"
-        request.setValue("Bearer \(record.deleteToken)", forHTTPHeaderField: "Authorization")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        let response: URLResponse
-        do {
-            (_, response) = try await session.data(for: request)
-        } catch {
-            throw RecordingShareError.unavailable
-        }
-        guard let http = response as? HTTPURLResponse,
-              http.statusCode == 204 || http.statusCode == 404
-        else { throw RecordingShareError.unavailable }
+        let text = url.isFileURL ? url.path : url.absoluteString
+        return pasteboard.setString(text, forType: .string)
     }
 
     private var storageDirectory: URL? {

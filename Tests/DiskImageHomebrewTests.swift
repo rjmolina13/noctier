@@ -74,6 +74,9 @@ enum DiskImageHomebrewTests {
                                            "CFBundlePackageType": "APPL", "CFBundleName": "Fixture"]
             try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
                 .write(to: contents.appendingPathComponent("Info.plist"))
+            // A drag-to-install image shows its app next to a link to Applications.
+            let applicationsLink = mount.appendingPathComponent(" ")
+            try fm.createSymbolicLink(at: applicationsLink, withDestinationURL: URL(fileURLWithPath: "/Applications"))
             let library = root.appendingPathComponent("Library", isDirectory: true)
             let cache = library.appendingPathComponent("Caches/Homebrew", isDirectory: true)
             let cached = cache.appendingPathComponent("downloads/example.dmg")
@@ -114,7 +117,7 @@ enum DiskImageHomebrewTests {
             suite.expect(download?.imageURL == downloaded && download?.downloadTrashPreference(true) == true
                          && download?.downloadTrashPreference(false) == false,
                          "ordinary downloads honor and can update either saved cleanup choice")
-            try Data().write(to: buildRoot.appendingPathComponent(".vorssaint-no-install"))
+            try Data().write(to: buildRoot.appendingPathComponent(".noctier-no-install"))
             try info(temporary)
             suite.expect(service.candidate(mountedAt: mount) == nil,
                          "an image in the system temporary directory is not offered")
@@ -133,6 +136,10 @@ enum DiskImageHomebrewTests {
             }
             suite.expect(taggedFetch == 0 && service.candidate(mountedAt: mount)?.downloadTrashPreference(true) == true,
                          "a downloaded image saved elsewhere retains its normal cleanup preference")
+            try fm.removeItem(at: applicationsLink)
+            suite.expect(service.candidate(mountedAt: mount) == nil,
+                         "an image whose only app installs itself, with no link to Applications, is not offered")
+            try fm.createSymbolicLink(at: applicationsLink, withDestinationURL: URL(fileURLWithPath: "/Applications"))
             try info(manual)
             service.inspect(mountURL: mount)
             service.inspect(mountURL: mount)

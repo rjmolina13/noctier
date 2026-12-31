@@ -69,7 +69,11 @@ struct NotchTimerView: View {
                 case .stopwatch:
                     Spacer(minLength: 0)
                 }
-                clock(setupClock, size: 26)
+                if mode == .stopwatch {
+                    clock(NotchTimerSupport.stopwatchText(0), size: 26)
+                } else {
+                    setupClock
+                }
             }
             .frame(height: rulerHeight)
             if mode == .pomodoro {
@@ -132,12 +136,22 @@ struct NotchTimerView: View {
         .accessibilityValue(current)
     }
 
-    private var setupClock: String {
-        switch mode {
-        case .timer: return NotchTimerSupport.clockText(Double(timerMinutes.wrappedValue) * 60)
-        case .pomodoro: return NotchTimerSupport.clockText(Double(binding(.focus).wrappedValue) * 60)
-        case .stopwatch: return NotchTimerSupport.stopwatchText(0)
-        }
+    private var setupClock: some View {
+        let minutes = mode == .pomodoro ? binding(.focus).wrappedValue : timerMinutes.wrappedValue
+        let seconds = Double(minutes) * 60
+        let widestReading = NotchTimerSupport.clockText(NotchTimerSupport.timerLimit)
+        // Reserve the hour format's width before it appears, so the clock
+        // can roll through 60 minutes without resizing the adjacent ruler.
+        return clock(widestReading, size: 26)
+            .hidden()
+            .accessibilityHidden(true)
+            .overlay(alignment: .trailing) {
+                clock(NotchTimerSupport.clockText(seconds), size: 26)
+                    .contentTransition(.numericText(value: seconds))
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: seconds)
+                    .id(mode)
+            }
+            .layoutPriority(1)
     }
 
     /// Three words in a row, the current one underlined in the ruler's
@@ -206,6 +220,7 @@ struct NotchTimerView: View {
 
     private var phaseTitle: String {
         service.session.cycleFinished ? text.pomodoroFinished
+            : service.session.canStartNext ? text.phase(service.session.nextPhase)
             : service.session.completed ? text.finished : text.phase(service.session.phase)
     }
 
@@ -233,14 +248,16 @@ struct NotchTimerView: View {
         .help([title, progress].compactMap { $0 }.joined(separator: ", "))
         .accessibilityElement(children: .combine)
     }
-
     private var reading: some View {
-        let value = NotchTimerSupport.clockText(for: service.session, at: service.now)
+        let value = service.session.canStartNext
+            ? NotchTimerSupport.clockText(service.session.duration(of: service.session.nextPhase))
+            : NotchTimerSupport.clockText(for: service.session, at: service.now)
+        let accessibilityValue = service.session.canStartNext ? text.finished : value
         return clock(value, size: 62)
             .modifier(NotchRollingDigits(value: value, countsDown: !service.session.countsUp))
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(phaseTitle)
-            .accessibilityValue(value)
+            .accessibilityValue(accessibilityValue)
     }
 
     /// The breaks and the sessions as readouts in the ruler's own language:

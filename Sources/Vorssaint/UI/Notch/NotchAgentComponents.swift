@@ -13,6 +13,8 @@ extension AgentProvider {
         case .opencode: return Color(red: 0.06, green: 0.73, blue: 0.51)
         case .copilot: return Color(red: 0.30, green: 0.78, blue: 0.68)
         case .cursor: return Color(red: 0.42, green: 0.48, blue: 0.78)
+        case .antigravity: return Color(red: 0.85, green: 0.48, blue: 0.96)
+        case .gemini: return Color(red: 0.34, green: 0.65, blue: 0.98)
         }
     }
 }
@@ -152,7 +154,7 @@ struct NotchAgentGlyph: View {
     var body: some View {
         NotchAgentGlyphBridge(provider: provider, size: size, animates: working && !reduceMotion)
             // Room for the widest mark, the Claude one, drawn past its size.
-            .frame(width: size * 1.45 + 1, height: size * 1.45 + 1)
+            .frame(width: NotchAgentStripLayout.glyphSide(size), height: NotchAgentStripLayout.glyphSide(size))
             .accessibilityHidden(true)
             .allowsHitTesting(false)
     }
@@ -364,7 +366,14 @@ enum AgentMarks {
             }
             return .icon(NSWorkspace.shared.icon(forFile: url.path))
         }
-        return nil
+        switch provider {
+        case .antigravity:
+            return .template(AgentDrawnMarks.antigravityImage(size: 16))
+        case .gemini:
+            return .template(AgentDrawnMarks.geminiImage(size: 16))
+        default:
+            return nil
+        }
     }
 }
 
@@ -377,6 +386,8 @@ private extension AgentProvider {
         case .opencode: return ["ai.opencode.desktop", "ai.opencode.desktop.beta", "ai.opencode.desktop.dev"]
         case .copilot: return ["com.github.githubapp"]
         case .cursor: return ["com.todesktop.230313mzl4w4u92"]
+        case .antigravity: return ["com.google.antigravity", "com.google.Antigravity"]
+        case .gemini: return []
         }
     }
 
@@ -393,6 +404,8 @@ private extension AgentProvider {
         case .opencode: return []
         case .copilot: return []
         case .cursor: return []
+        case .antigravity: return []
+        case .gemini: return []
         }
     }
 }

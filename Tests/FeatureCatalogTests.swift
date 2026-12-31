@@ -112,6 +112,22 @@ enum FeatureCatalogTests {
         suite.expect(!smearedUnlock && smeared.progress == 1,
                "four Escapes with a modifier in between never unlock; the next Escape starts at 1")
 
+        // Cleaning Mode covers every display unless the user limits it to the
+        // built-in one, and never leaves a Mac without any overlay.
+        let builtIn = CleaningDisplay(frame: CGRect(x: 0, y: 0, width: 1512, height: 982), isBuiltIn: true)
+        let external = CleaningDisplay(frame: CGRect(x: 1512, y: 0, width: 2560, height: 1440), isBuiltIn: false)
+        suite.expect(CleaningOverlayScreens.frames(for: [builtIn, external], builtInOnly: false)
+                        == [builtIn.frame, external.frame],
+               "cleaning covers every display by default")
+        suite.expect(CleaningOverlayScreens.frames(for: [external, builtIn], builtInOnly: true) == [builtIn.frame],
+               "built-in only leaves the external display uncovered")
+        suite.expect(CleaningOverlayScreens.frames(for: [external], builtInOnly: true) == [external.frame],
+               "built-in only still covers the external display when no built-in display is connected")
+        suite.expect(CleaningOverlayScreens.frames(for: [], builtInOnly: true).isEmpty,
+               "no displays yield no frames, so the caller keeps its own fallback")
+        suite.expect(Defaults.registeredDefaults[DefaultsKey.cleaningModeBuiltInOnly] as? Bool == false,
+               "cleaning mode keeps covering every display until the user opts in")
+
         // User-requested teardown waits only for real releases corresponding
         // to mouse-down events observed while Cleaning Mode was active.
         var cleaningMouseGate = CleaningMouseReleaseGate()
@@ -418,7 +434,7 @@ enum FeatureCatalogTests {
 
         // MARK: Features hub catalog
 
-        suite.expect(AppFeature.allCases.count == 81, "feature catalog has 81 features")
+        suite.expect(AppFeature.allCases.count == 82, "feature catalog has 82 features")
         suite.expect(Set(AppFeature.allCases.map(\.rawValue)).count == AppFeature.allCases.count,
                "feature ids are unique")
         suite.expect(AppFeature.allCases.map(\.rawValue) == [
@@ -431,7 +447,7 @@ enum FeatureCatalogTests {
             "keepAwake", "brightness", "extraBrightness", "bluetoothSleep",
             "quickLauncher", "quickToggles", "quitApps", "colorPicker", "screenOCR", "cleaningMode", "mediaTools",
             "cleaner", "uninstaller", "homebrew", "appUpdates", "screenshot", "cameraPreview",
-            "radialMenu", "scratchpad", "commandBar", "screenRecorder", "wallpaper", "killProcess", "portManager", "notch", "notchCalendar", "notchNotifications", "notchGestures", "notchTimer", "notchAccessories", "notchLyrics", "notchQueue", "notchLiveEqualizer", "notchDownloads", "notchAgents", "notchWatch", "notchMascot",
+            "radialMenu", "scratchpad", "commandBar", "screenRecorder", "wallpaper", "killProcess", "portManager", "menuBarTray", "notch", "notchCalendar", "notchNotifications", "notchGestures", "notchTimer", "notchAccessories", "notchLyrics", "notchQueue", "notchLiveEqualizer", "notchDownloads", "notchAgents", "notchWatch", "notchMascot",
             "monitorCPU", "monitorGPU", "monitorMemory", "monitorNetwork", "monitorDisk", "monitorPower",
             "connectedDevices", "fanControl",
         ], "feature ids are stable (they persist inside availability keys)")
@@ -476,6 +492,18 @@ enum FeatureCatalogTests {
                "an unrelated mouse reusing a registry id cannot hide a pending recovery")
         suite.expect(mouseJournal.entriesToRestore(preserving: [:]) == [mouseRecovery],
                "stopping acceleration control still restores every saved entry")
+
+        // Exercise real IOKit registration in the test process without opening a device.
+        var mouseChanges = 0
+        weak var previousObservation: MouseServiceObservation?
+        for _ in 0..<2 {
+            let observation = MouseServiceObservation { mouseChanges += 1 }
+            suite.expect(observation != nil && mouseChanges == 0,
+                   "starting mouse observation arms notifications without reporting existing devices")
+            previousObservation = observation
+        }
+        suite.expect(previousObservation == nil,
+               "stopping mouse observation releases the watcher after a restart")
 
         var mouseReapplication = MouseAccelerationReapplySchedule()
         let initialMouseConnection = mouseReapplication.restart()
@@ -552,7 +580,7 @@ enum FeatureCatalogTests {
         suite.expect(AppFeature.switcher.availabilityKey == "featureAvailable.switcher",
                "availability key derives from the raw value")
 
-        let installSuiteName = "com.vorssaint.tests.feature-install.\(UUID().uuidString)"
+        let installSuiteName = "com.noctier.tests.feature-install.\(UUID().uuidString)"
         if let installDefaults = UserDefaults(suiteName: installSuiteName) {
             func savedValues() -> [String: Any] {
                 installDefaults.persistentDomain(forName: installSuiteName) ?? [:]
@@ -627,7 +655,7 @@ enum FeatureCatalogTests {
                 && (AppFeature.availabilityDefaults[AppFeature.notchMascot.availabilityKey] as? Bool) == false
                 && (AppFeature.availabilityDefaults[AppFeature.quitApps.availabilityKey] as? Bool) == false,
                "features added after the list was frozen wait on the Features page instead of installing themselves")
-        let linearScrollSuiteName = "com.vorssaint.tests.linear-scroll-availability.\(UUID().uuidString)"
+        let linearScrollSuiteName = "com.noctier.tests.linear-scroll-availability.\(UUID().uuidString)"
         if let linearDefaults = UserDefaults(suiteName: linearScrollSuiteName) {
             Defaults.migrateLinearScrollAvailability(in: linearDefaults)
             suite.expect(linearDefaults.object(forKey: AppFeature.linearScroll.availabilityKey) == nil,
@@ -645,7 +673,7 @@ enum FeatureCatalogTests {
             suite.expect(false, "linear scrolling availability suite can be created")
         }
 
-        let watchSuiteName = "com.vorssaint.tests.notch-watch-availability.\(UUID().uuidString)"
+        let watchSuiteName = "com.noctier.tests.notch-watch-availability.\(UUID().uuidString)"
         if let watchDefaults = UserDefaults(suiteName: watchSuiteName) {
             Defaults.migrateNotchWatchAvailability(in: watchDefaults)
             suite.expect(watchDefaults.object(forKey: AppFeature.notchWatch.availabilityKey) == nil,
@@ -700,7 +728,7 @@ enum FeatureCatalogTests {
                "an uninstalled feature is never offered")
         // The scroll axes migration saves the horizontal switch on every Mac
         // at launch, before any registered default exists.
-        let migratedAxesSuiteName = "com.vorssaint.tests.never-switched-on.\(UUID().uuidString)"
+        let migratedAxesSuiteName = "com.noctier.tests.never-switched-on.\(UUID().uuidString)"
         if let migratedAxesDefaults = UserDefaults(suiteName: migratedAxesSuiteName) {
             Defaults.migrateScrollInverterAxes(in: migratedAxesDefaults)
             let migrated = migratedAxesDefaults.persistentDomain(forName: migratedAxesSuiteName) ?? [:]
@@ -874,17 +902,51 @@ enum FeatureCatalogTests {
         suite.expect(BluetoothSleepSupport.sleepPlan(isPoweredOn: false, restoresOnWake: true)
                 == BluetoothSleepSupport.SleepPlan(powersOff: false, owesRestore: false),
                "Bluetooth already off before sleep is left alone, so the wake never turns it on")
-        suite.expect(BluetoothSleepSupport.restores(owesRestore: true, isPoweredOn: false),
-               "a wake that still owes a restore switches Bluetooth back on")
-        suite.expect(!BluetoothSleepSupport.restores(owesRestore: false, isPoweredOn: false),
-               "a wake owing nothing leaves Bluetooth off")
-        suite.expect(!BluetoothSleepSupport.restores(owesRestore: true, isPoweredOn: true),
-               "Bluetooth the user switched on first is left alone")
-        var readControllerPower = false
-        func controllerPower() -> Bool { readControllerPower = true; return false }
-        _ = BluetoothSleepSupport.restores(owesRestore: false, isPoweredOn: controllerPower())
-        suite.expect(!readControllerPower,
+        var reads = 0
+        var wakePower: Int32? = 0
+        var writes = 0
+        var callbacks: [() -> Void] = []
+        var pending = true
+        let restore = BluetoothWakeRestore(
+            read: { reads += 1; return wakePower },
+            turnOn: { writes += 1 },
+            clearPending: { pending = false },
+            schedule: { callbacks.append($0) })
+        func nextCheck() {
+            guard !callbacks.isEmpty else {
+                suite.expect(false, "a pending restore schedules a follow-up")
+                return
+            }
+            callbacks.removeFirst()()
+        }
+        restore.start(ifOwed: false)
+        suite.expect(reads == 0 && writes == 0 && callbacks.isEmpty,
                "a launch owing no restore never reads the Bluetooth controller")
+        restore.start(ifOwed: pending)
+        restore.start(ifOwed: pending)
+        suite.expect(pending && writes == 1 && callbacks.count == 1,
+               "overlapping wakes leave one restore pending until power is confirmed")
+        nextCheck()
+        suite.expect(pending && writes == 2, "a dropped wake request gets another chance")
+        wakePower = 1
+        nextCheck()
+        suite.expect(!pending && callbacks.isEmpty && writes == 2,
+               "confirmed power settles the restore without another request")
+        wakePower = 0
+        pending = true
+        restore.start(ifOwed: pending)
+        restore.cancel()
+        restore.start(ifOwed: pending)
+        nextCheck()
+        suite.expect(pending && writes == 4, "a cancelled callback cannot affect a later wake")
+        for _ in 0..<3 { nextCheck() }
+        suite.expect(!pending && callbacks.isEmpty && writes == 6,
+               "an unresponsive controller cannot cause indefinite retries")
+        pending = true
+        wakePower = 1
+        restore.start(ifOwed: pending)
+        suite.expect(!pending && callbacks.isEmpty && writes == 6,
+               "already restored power needs neither a write nor a follow-up")
 
         suite.expect((Defaults.registeredDefaults[DefaultsKey.panelShowFanControl] as? Bool) == true,
                "installing fan control reveals its panel section by default")
@@ -975,7 +1037,7 @@ enum FeatureCatalogTests {
             try fm.createDirectory(at: excluded, withIntermediateDirectories: true)
             let alias = installerFixture.appendingPathComponent("linked-build")
             try fm.createSymbolicLink(at: alias, withDestinationURL: excluded)
-            let marker = excluded.appendingPathComponent(".vorssaint-no-install")
+            let marker = excluded.appendingPathComponent(".noctier-no-install")
             try Data().write(to: marker)
             func offers(_ relative: String, browsable: Bool? = true) -> Bool {
                 DiskImageInstallerSupport.offersInstall(volumeIsBrowsable: browsable,
@@ -991,6 +1053,28 @@ enum FeatureCatalogTests {
             suite.expect(offers("build/nested/App.dmg"), "removing a folder exclusion restores its manual installs")
         } catch {
             suite.expect(false, "could not create the disk image exclusion fixture: \(error)")
+        }
+        let volumeFixture = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vorss-installer-volume-\(UUID().uuidString)", isDirectory: true)
+        do {
+            let fm = FileManager.default
+            defer { try? fm.removeItem(at: volumeFixture) }
+            try fm.createDirectory(at: volumeFixture.appendingPathComponent("Example.app/Contents"),
+                                   withIntermediateDirectories: true)
+            suite.expect(!DiskImageInstallerSupport.hasApplicationsLink(in: volumeFixture),
+                         "an image with only an app, such as a self-installer, is not drag-to-install")
+            let elsewhere = volumeFixture.appendingPathComponent("Applications")
+            try fm.createSymbolicLink(at: elsewhere,
+                                      withDestinationURL: volumeFixture.appendingPathComponent("Example.app"))
+            suite.expect(!DiskImageInstallerSupport.hasApplicationsLink(in: volumeFixture),
+                         "a link named Applications that points elsewhere does not count")
+            try fm.removeItem(at: elsewhere)
+            try fm.createSymbolicLink(at: volumeFixture.appendingPathComponent(" "),
+                                      withDestinationURL: URL(fileURLWithPath: "/Applications"))
+            suite.expect(DiskImageInstallerSupport.hasApplicationsLink(in: volumeFixture),
+                         "a drag-to-install link to Applications counts whatever its name")
+        } catch {
+            suite.expect(false, "could not create the disk image volume fixture: \(error)")
         }
         let installerFM = InstallerFileManager(root: installerFixture)
         let installerApp = URL(fileURLWithPath: "/Volumes/Installer/Example.app")
@@ -1078,6 +1162,66 @@ enum FeatureCatalogTests {
                 && !FanControlPolicy.forceTestSatisfied(keyExists: true, writeSucceeded: false),
                "the manual-mode fallback needs the force-test override only where the Mac exposes it")
 
+        let gradualCurve = FanControlCurve(sensor: .hottestCPU, points: [
+            .init(temperature: 70, coolingLevel: 35),
+            .init(temperature: 100, coolingLevel: 100),
+        ])
+        let sweep = [70, 75, 80, 85, 90, 95, 100]
+        let expectedSweep = [35, 46, 57, 68, 79, 90, 100]
+        suite.expect(sweep.map {
+            FanControlPolicy.interpolatedCoolingLevel(points: gradualCurve.points, temperature: Double($0))
+        } == expectedSweep, "curve targets advance by single percent, not editor-sized steps")
+        let tuning = FanControlCurveTuning(hysteresisCelsius: 5, downshiftDelaySeconds: 30,
+                                           coolingOffset: 0)
+        func gradualDemand(_ temperature: Double, previous: Int? = nil,
+                           tuning: FanControlCurveTuning = .standard) -> Int? {
+            FanControlPolicy.curveCoolingLevel(
+                curves: [gradualCurve], temperatures: [.init(source: .hottestCPU, celsius: temperature)],
+                previousLevel: previous, tuning: tuning
+            )
+        }
+        suite.expect(gradualDemand(100, previous: 90, tuning: tuning) == 100
+                && gradualDemand(98, previous: 100, tuning: tuning) == 100
+                && gradualDemand(96, previous: 100, tuning: tuning) == 100
+                && gradualDemand(90, previous: 100, tuning: tuning) == 90,
+               "configured hysteresis is asymmetric and holds higher cooling on brief temperature dips")
+        suite.expect(gradualDemand(80, tuning: .init(hysteresisCelsius: 0, downshiftDelaySeconds: 0,
+                                                    coolingOffset: 10)) == 67
+                && gradualDemand(100, tuning: .init(hysteresisCelsius: 0, downshiftDelaySeconds: 0,
+                                                     coolingOffset: 50)) == 100
+                && gradualDemand(70, tuning: .init(hysteresisCelsius: 0, downshiftDelaySeconds: 0,
+                                                    coolingOffset: -20)) == 15,
+                "an explicit global cooling offset changes curve demand within hardware bounds")
+        var stabilizer = FanControlCurveStabilizer()
+        suite.expect(stabilizer.target(requested: 90, previous: 100, uptime: 10, tuning: tuning) == 100
+                && stabilizer.target(requested: 90, previous: 100, uptime: 39, tuning: tuning) == 100
+                && stabilizer.target(requested: 90, previous: 100, uptime: 40, tuning: tuning) == 98
+                && stabilizer.target(requested: 90, previous: 98, uptime: 41, tuning: tuning) == 96
+                && stabilizer.target(requested: 100, previous: 96, uptime: 42, tuning: tuning) == 100
+                && stabilizer.target(requested: 90, previous: 100, uptime: 43, tuning: tuning) == 100,
+               "downshift waits for sustained cooling then ramps in small steps while heating reacts immediately")
+        suite.expect(stabilizer.target(requested: nil, previous: 100, uptime: 45, tuning: tuning) == nil
+                && stabilizer.target(requested: 90, previous: 100, uptime: 90, tuning: tuning) == 100,
+               "missing sensor input resets the release timer")
+        let tunedConfiguration = FanControlConfiguration.curve([gradualCurve], tuning: tuning)
+        suite.expect(FanControlPolicy.coolingTargetRPM(minimum: 1_000, maximum: 6_000, level: 46) == 3_300
+                && !FanControlPolicy.validCoolingLevel(46),
+               "intermediate curve demand maps to RPM while editor and manual settings remain five-percent steps")
+        let legacyJSON = #"{"mode":"curve","manualLevel":100,"curves":[{"sensor":"hottestCPU","points":[{"temperature":70,"coolingLevel":35},{"temperature":100,"coolingLevel":100}]}]}"#
+        let legacy = try? JSONDecoder().decode(FanControlConfiguration.self, from: Data(legacyJSON.utf8))
+        suite.expect(legacy?.effectiveCurveTuning == .standard && legacy?.curveTuning == nil,
+               "legacy stored curve decodes and uses default stabilization without changing its points")
+        suite.expect(FanControlPolicy.validConfiguration(tunedConfiguration)
+                && !FanControlPolicy.validConfiguration(.curve([gradualCurve], tuning:
+                    .init(hysteresisCelsius: 11, downshiftDelaySeconds: 30, coolingOffset: 0)))
+                && !FanControlPolicy.validConfiguration(.curve([gradualCurve], tuning:
+                    .init(hysteresisCelsius: 5, downshiftDelaySeconds: -1, coolingOffset: 0)))
+                && !FanControlPolicy.validConfiguration(.curve([gradualCurve], tuning:
+                    .init(hysteresisCelsius: 5, downshiftDelaySeconds: 30, coolingOffset: 51)))
+                && (try? JSONDecoder().decode(FanControlConfiguration.self,
+                    from: JSONEncoder().encode(tunedConfiguration))) == tunedConfiguration,
+               "curve tuning persists, validates and rejects out-of-range configuration")
+
         let defaultCurve = FanControlConfiguration.defaultCurve
         suite.expect(FanControlPolicy.validConfiguration(.manual(level: 0))
                 && FanControlPolicy.validConfiguration(.manual(level: 100))
@@ -1096,11 +1240,14 @@ enum FeatureCatalogTests {
         ]
         suite.expect(FanControlPolicy.curveCoolingLevel(curves: [defaultCurve],
                                                   temperatures: coolingTemperature,
-                                                  previousLevel: 50) == 50
+                                                  previousLevel: 50,
+                                                  tuning: .init(hysteresisCelsius: 2, downshiftDelaySeconds: 0,
+                                                                coolingOffset: 0)) == 50
                 && FanControlPolicy.curveCoolingLevel(
                     curves: [defaultCurve],
                     temperatures: [.init(source: .hottestSoC, celsius: 57)],
-                    previousLevel: 50
+                    previousLevel: 50,
+                    tuning: .init(hysteresisCelsius: 2, downshiftDelaySeconds: 0, coolingOffset: 0)
                 ) == 45,
                "a cooling curve uses two-degree hysteresis before lowering fan speed")
         let cpuCurve = FanControlCurve(
@@ -1582,7 +1729,7 @@ enum FeatureCatalogTests {
                 && decodedLegacyFanSnapshot?.temperatures == nil,
                "fan snapshots remain compatible with an older installed helper")
 
-        let fanMigrationSuite = "com.vorssaint.tests.fan-migration.\(UUID().uuidString)"
+        let fanMigrationSuite = "com.noctier.tests.fan-migration.\(UUID().uuidString)"
         if let fanMigration = UserDefaults(suiteName: fanMigrationSuite) {
             fanMigration.set(true, forKey: DefaultsKey.monitorShowFanControlBeta)
             Defaults.migrateFanControlVisibility(in: fanMigration)
@@ -1860,6 +2007,20 @@ enum FeatureCatalogTests {
                "no alert keys means no monitor alerts")
         suite.expect(AppFeature.mixer.symbolName == NotchModule.mixer.symbol,
                "Features and General use the Dynamic Island Mixer’s speaker symbol")
+        // Recent Captures is history; the Screenshot tile beside it is the
+        // capture action, and Settings rows for each must follow their own page.
+        suite.expect(NotchModule.captures.symbol != NotchControlItem.screenshot.symbol,
+               "Recent Captures and Screenshot read apart in the Dynamic Island")
+        let notchSettings = (try? String(
+            contentsOfFile: "Sources/Vorssaint/UI/Settings/NotchSettings.swift",
+            encoding: .utf8)) ?? ""
+        let settingsRows = notchSettings.components(separatedBy: "\n")
+        let captureControlRow = settingsRows.filter { $0.contains("destination(text.captures") }
+        suite.expect(captureControlRow.count == 1 && captureControlRow[0].contains(#""camera.viewfinder""#),
+               "the screen capture controls row keeps the capture symbol, not the Recent Captures history icon")
+        let capturesPageRow = settingsRows.filter { $0.contains("toggleCard(text.captures") }
+        suite.expect(capturesPageRow.count == 1 && capturesPageRow[0].contains("NotchModule.captures.symbol"),
+               "the Recent Captures card takes its icon from the captures page")
         suite.expect(AppFeature.anyMonitorAlertEnabled(isAvailable: { _ in true },
                                                  boolFor: { $0 == DefaultsKey.monitorAlertDisk }),
                "one alert on an available metric arms the alert service")
@@ -2062,7 +2223,7 @@ enum FeatureCatalogTests {
                "WindowServer is protected")
         suite.expect(KillProcessSupport.isProtected(pid: 9999, name: "loginwindow", path: "/System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow"),
                "loginwindow is protected")
-        suite.expect(KillProcessSupport.isProtected(pid: ProcessInfo.processInfo.processIdentifier, name: "Vorssaint"),
+        suite.expect(KillProcessSupport.isProtected(pid: ProcessInfo.processInfo.processIdentifier, name: "Noctier"),
                "current app PID is protected")
         suite.expect(!KillProcessSupport.isProtected(pid: 12345, name: "Safari", path: "/Applications/Safari.app/Contents/MacOS/Safari"),
                "ordinary user app is not protected")
@@ -2201,7 +2362,7 @@ enum FeatureCatalogTests {
                    !$0.permissions.contains(.accessibility)
                },
                "battery and quiet needs no accessibility permission at all")
-        let firstRunSuiteName = "com.vorssaint.tests.first-run.\(UUID().uuidString)"
+        let firstRunSuiteName = "com.noctier.tests.first-run.\(UUID().uuidString)"
         if let firstRunDefaults = UserDefaults(suiteName: firstRunSuiteName) {
             firstRunDefaults.register(defaults: AppFeature.availabilityDefaults)
             FeaturePreset.prepareFirstRunAvailability(in: firstRunDefaults)
@@ -2418,7 +2579,7 @@ enum FeatureCatalogTests {
                "every feature anchor belongs to its destination page")
         suite.expect(Set(AppFeature.allCases.compactMap(\.settingsDestination.sectionAnchor))
                 == Set(SettingsSectionAnchor.allCases).subtracting([
-                    .panelConfiguration, .keyboardBrightnessShortcuts, .monitorAlerts, .screenshotScrolling,
+                    .keyboardBrightnessShortcuts, .monitorAlerts, .screenshotScrolling,
                     .screenQR,
                 ])
                 && SettingsSectionAnchor.panelConfiguration.page == .general
@@ -2472,8 +2633,8 @@ enum FeatureCatalogTests {
                "a feature without a separate configuration surface does not show a dead-end link")
         suite.expect(AppFeature.monitorCPU.settingsDestination == FeatureSettingsDestination(.monitor)
                 && AppFeature.fanControl.settingsDestination
-                == FeatureSettingsDestination(.monitor, sectionAnchor: .fanControl),
-               "shared monitor destinations distinguish the dedicated fan controls")
+                == FeatureSettingsDestination(.general, sectionAnchor: .panelConfiguration),
+               "monitor readings open Monitor and Fan Control opens its Menu bar visibility setting")
         let settingsRouter = SettingsRouter.shared
         let companionRouter = SettingsRouter()
         companionRouter.request(AppFeature.notchMascot.settingsDestination)
@@ -2866,6 +3027,34 @@ enum FeatureCatalogTests {
         suite.expect(BrightnessSupport.renameableDisplays(online, offline: [3: "7:8:11", 4: "7:9:0"])
                      == [1: "7:8:10"],
                      "an offline row cannot share an alias with a live monitor or claim a missing serial")
+        struct OrderedRow: Equatable {
+            let number: String
+            let monitor: String
+        }
+        let previousRows = [OrderedRow(number: "2", monitor: "a"),
+                            OrderedRow(number: "3", monitor: "b")]
+        let rebuiltRows = [OrderedRow(number: "3", monitor: "b"),
+                           OrderedRow(number: "2", monitor: "a"),
+                           OrderedRow(number: "9", monitor: "c")]
+        let keptRows = BrightnessSupport.preservedRowOrder(
+            rebuiltRows, following: previousRows,
+            primary: { $0.number }, secondary: { $0.monitor })
+        suite.expect(keptRows == [OrderedRow(number: "2", monitor: "a"),
+                                  OrderedRow(number: "3", monitor: "b"),
+                                  OrderedRow(number: "9", monitor: "c")],
+                     "a rebuilt display list keeps known rows in their previous positions and appends new ones")
+        let renumberedRows = [OrderedRow(number: "7", monitor: "b"),
+                              OrderedRow(number: "8", monitor: "a")]
+        let matchedRows = BrightnessSupport.preservedRowOrder(
+            renumberedRows, following: previousRows,
+            primary: { $0.number }, secondary: { $0.monitor })
+        suite.expect(matchedRows == [OrderedRow(number: "8", monitor: "a"),
+                                     OrderedRow(number: "7", monitor: "b")],
+                     "a monitor whose display number changed keeps its row by its physical identity")
+        suite.expect(BrightnessSupport.preservedRowOrder(rebuiltRows, following: [],
+                                                         primary: { $0.number },
+                                                         secondary: { $0.monitor }) == rebuiltRows,
+                     "without a previous list the discovered order stands")
 
         let ddcPath = BrightnessSupport.ddcPathKey(
             displayFingerprint: "1507:9218:245",

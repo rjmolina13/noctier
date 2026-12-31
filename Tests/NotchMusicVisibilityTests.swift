@@ -17,6 +17,10 @@ enum NotchMusicVisibilityTests {
         func start() { running = true }
         func stop() { running = false }
     }
+    struct AgentUsageService {
+        static var shared = AgentUsageService()
+        var snapshot = AgentUsageSnapshot()
+    }
     enum PowerSampler { static var hasInternalBattery = true }
     struct MonitorNeeds {
         var disk = false
@@ -98,8 +102,6 @@ enum NotchMusicVisibilityTests {
         var awaitsTrackNotice = false
         var timerStripWing: CGFloat = 44
         func timerStripWing(for companion: NotchCompactActivity?, in geometry: NotchGeometry) -> CGFloat { timerStripWing }
-        var agentStripWing: CGFloat = 58
-        func agentStripWing(in geometry: NotchGeometry) -> CGFloat { agentStripWing }
         var watchStripWing: CGFloat = 60
         func watchStripWing(in geometry: NotchGeometry) -> CGFloat { watchStripWing }
         var calendarStripWing: CGFloat = 120
@@ -118,6 +120,7 @@ enum NotchMusicVisibilityTests {
         var sectionRow = 0
         var hoverState = NotchHoverState()
         var hoverEmphasized = false
+        var statusItemOverlap = false
         var hoverWork: DispatchWorkItem?
         var windowHost: Host?
         var panel: Panel? = Panel()
@@ -125,7 +128,7 @@ enum NotchMusicVisibilityTests {
                                      safeAreaTop: 32, cameraWidth: 180, compactSideRoom: 100)
         var expandedSize: CGSize { geometry.expanded }
         var capsuleSurfaceSize: CGSize? { nil }
-        var namedMusicWings: NotchNoticeWings?
+        var namedMusicWings: NotchWingWidths?
         var musicStripHeldSong: NotchPlaybackContext?
         var showsCopies = false
         var captureControlsLayout: NotchCaptureControlsLayout {
@@ -143,13 +146,14 @@ enum NotchMusicVisibilityTests {
     }
 
     static func run(_ suite: TestSuite) {
-        let domain = "com.vorssaint.tests.notch-music-visibility"
+        let domain = "com.noctier.tests.notch-music-visibility"
         let defaults = UserDefaults(suiteName: domain)!
         defaults.removePersistentDomain(forName: domain)
         ReviewDefaults.current = defaults
         defer {
             ReviewDefaults.current = nil
             NotchMusicService.shared = NotchMusicService()
+            AgentUsageService.shared = AgentUsageService()
             defaults.removePersistentDomain(forName: domain)
         }
         for (key, value) in Defaults.registeredDefaults where key.hasPrefix("notch") { defaults.set(value, forKey: key) }
@@ -184,6 +188,31 @@ enum NotchMusicVisibilityTests {
         suite.expect(!SystemMonitor.shared.detailNeeds.connectedDevices,
                      "releasing the island stops its connected device sampling demand")
 
+        let idleIsland = Service()
+        idleIsland.geometry = NotchGeometry(screen: idleIsland.geometry.screen, safeAreaTop: 32, cameraWidth: 185)
+        defaults.set(NotchIdleContent.none.rawValue, forKey: DefaultsKey.notchIdleContent)
+        for room: CGFloat? in [nil, 0, 100] {
+            idleIsland.geometry.compactSideRoom = room
+            let idle = idleIsland.surfaceSize
+            idleIsland.hoverEmphasized = true
+            let pulse = idleIsland.surfaceSize
+            let outline = NotchShape.island(height: pulse.height, geometry: idleIsland.geometry)
+                .path(in: CGRect(origin: .zero, size: pulse))
+            let edge = (pulse.width - idle.width) / 2
+            let motion = NotchMotion.frames(from: idle, to: pulse)
+            suite.expect(motion.sizes.contains { $0.width > idle.width && $0.width < pulse.width && $0.height > idle.height },
+                         "the hover animation grows in width and height together")
+            suite.expect(idle.width == idleIsland.geometry.restingCutoutWidth && pulse.height == 37 && edge == 10
+                         && [edge - 1, pulse.width - edge + 1].allSatisfy {
+                             outline.contains(CGPoint(x: $0, y: 16))
+                         }, "the bare notch grows visibly on both sides with or without menu measurements")
+            idleIsland.statusItemOverlap = true
+            idleIsland.geometry.compactSideRoom = nil
+            suite.expect(idleIsland.surfaceSize == idle, "a menu item under the pointer retracts the hover pulse")
+            idleIsland.statusItemOverlap = false
+            idleIsland.hoverEmphasized = false
+        }
+
         let persistentCapture = Service()
         var persistentCloseCount = 0
         persistentCapture.expanded = true
@@ -212,11 +241,30 @@ enum NotchMusicVisibilityTests {
         clipboard.collapse()
         suite.expect(!clipboard.clipboardPinnedOnly, "closing the island turns the clipboard's pinned filter off")
 
+        // A tap on a touchscreen opens the island from its hover emphasis, and
+        // a tap elsewhere moves no pointer, so no hover report follows the close.
+        let touched = Service()
+        touched.geometry = NotchGeometry(screen: CGRect(x: 0, y: 0, width: 1470, height: 956), safeAreaTop: 32,
+                                         cameraWidth: 180, menuBarHeight: 32, compactSideRoom: 100)
+        touched.hoverEmphasized = true
+        let emphasized = touched.surfaceSize
+        touched.expanded = true
+        touched.collapse()
+        suite.expect(!touched.hoverEmphasized && touched.surfaceSize.width < emphasized.width,
+                     "an island closed after opening rests at its own size until the pointer moves over it again")
+        let atRest = Service()
+        atRest.geometry = touched.geometry
+        atRest.hoverEmphasized = true
+        atRest.collapse()
+        suite.expect(atRest.hoverEmphasized && atRest.surfaceSize == emphasized,
+                     "a close request for an island already at rest keeps its response to the pointer over it")
+
         for physical in [true, false] {
             service.geometry = NotchGeometry(screen: CGRect(x: 0, y: 0, width: 1470, height: 956),
                                             safeAreaTop: physical ? 32 : 0, cameraWidth: physical ? 180 : 0,
                                             menuBarHeight: 32, compactSideRoom: 100)
             let closed = service.geometry.restingSize(showsContent: false)
+            let cutout = service.geometry.bareCutout
             defaults.set(NotchIdleContent.music.rawValue, forKey: DefaultsKey.notchIdleContent)
             defaults.set(true, forKey: DefaultsKey.notchShowPlayingMusic)
             reader.playback = .init(isPlaying: true)
@@ -226,13 +274,13 @@ enum NotchMusicVisibilityTests {
 
             service.hiddenInFullscreen = true
             service.syncVisibleConsumers()
-            suite.expect(!reader.running && service.surfaceSize == closed,
+            suite.expect(!reader.running && service.surfaceSize == cutout,
                          "fullscreen keeps a black cutout and stops the automatic playback reader")
             let plain = service.geometry
             service.geometry = NotchGeometry(screen: plain.screen, safeAreaTop: physical ? 32 : 0,
                                              cameraWidth: physical ? 180 : 0, menuBarHeight: 32,
                                              compactSideRoom: 100, outline: true)
-            suite.expect(service.surfaceSize == closed,
+            suite.expect(service.surfaceSize == cutout,
                          "fullscreen draws no outline, so its cutout keeps to the camera without the outline's room")
             service.geometry = plain
             service.showsCopies = true
@@ -247,7 +295,7 @@ enum NotchMusicVisibilityTests {
             suite.expect(reader.running && service.surfaceSize == service.expandedSize,
                          "manually opening Music in fullscreen starts its reader")
             service.collapse()
-            suite.expect(!reader.running && service.surfaceSize == closed,
+            suite.expect(!reader.running && service.surfaceSize == cutout,
                          "closing Music in fullscreen stops its reader and restores the black cutout")
             service.hiddenInFullscreen = false
             service.syncVisibleConsumers()
@@ -425,6 +473,21 @@ enum NotchMusicVisibilityTests {
                      "a running Keep Awake session takes the timer's wings in the closed island")
         service.geometry = NotchGeometry(screen: CGRect(x: 0, y: 0, width: 1470, height: 956), safeAreaTop: 32,
                                          cameraWidth: 180, menuBarHeight: 32, compactSideRoom: 100)
+        let agent = Service()
+        agent.hasAgentActivity = true
+        agent.geometry = service.geometry
+        let start = Date().addingTimeInterval(-3601)
+        let session = AgentLiveSession(id: "test", provider: .claude, started: start, lastActivity: start,
+                                       model: "", project: "", tokens: AgentTokens(), cost: 0)
+        AgentUsageService.shared.snapshot.live = [session]
+        let agentSize = agent.surfaceSize
+        let agentShift = agent.surfaceShift
+        AgentUsageService.shared.snapshot.live.append(session)
+        suite.expect(agent.compactActivity == .agents && agentShift > 0 && agent.surfaceShift == agentShift
+                        && agent.surfaceSize == agentSize && agent.compactActivityGeometry.agentStripLayout?.visibleMarks == 1,
+                     "a second session from the same provider keeps the presented width and camera alignment")
+        agent.showsCompactActivityPicker = true
+        suite.expect(agent.surfaceShift == 0, "the picker over an asymmetric agent strip remains centered")
         service.calendarStripWing = 66
         suite.expect(service.compactGeometry(for: .calendar, companion: .music).compactActivityWingWidth == 66
                      && service.compactGeometry(for: .calendar).compactActivityWingWidth == 72,
@@ -451,7 +514,7 @@ enum NotchMusicVisibilityTests {
         let musicWing = naming.compactActivityGeometry.compactActivityWingWidth
         suite.expect(naming.compactActivity == .music && musicWing > 0 && naming.surfaceShift == 0,
                      "precondition: the music strip rests beside the camera with even wings")
-        naming.namedMusicWings = NotchNoticeWings(leading: musicWing + 120, trailing: musicWing)
+        naming.namedMusicWings = NotchWingWidths(leading: musicWing + 120, trailing: musicWing)
         suite.expect(naming.surfaceSize == CGSize(width: plainStrip.width + 120, height: plainStrip.height)
                      && naming.surfaceShift == -60,
                      "a strip naming its song grows only toward its cover, and its centre moves half as far")
@@ -463,10 +526,15 @@ enum NotchMusicVisibilityTests {
                      "the hover emphasis grows around the named strip without moving its centre")
         // Four points short of the menus on the named side, the pulse grows by those four.
         let room = naming.geometry.compactSideRoom!
-        naming.namedMusicWings = NotchNoticeWings(leading: room - 4, trailing: musicWing)
+        naming.namedMusicWings = NotchWingWidths(leading: room - 4, trailing: musicWing)
         suite.expect(naming.surfaceSize.width == plainStrip.width + (room - 4 - musicWing) + 8,
                      "its pulse stops at the menus on the named side, the side with the least room")
-        naming.namedMusicWings = NotchNoticeWings(leading: musicWing + 120, trailing: musicWing)
+        naming.namedMusicWings = NotchWingWidths(leading: musicWing + 120, trailing: musicWing)
+        naming.geometry.compactMenuRoom = NotchWingWidths(leading: 200, trailing: 100)
+        naming.namedMusicWings = NotchWingWidths(leading: 100, trailing: musicWing)
+        suite.expect(naming.surfaceSize.width == plainStrip.width + 100 - musicWing,
+                     "named music still bounds its hover emphasis by the shared menu clearance")
+        naming.geometry.compactSideRoom = room
         naming.notice = notice
         suite.expect(naming.surfaceShift == naming.geometry.noticeShift(notice.wings(in: naming.geometry)),
                      "a notice over the strip keeps its own sides")

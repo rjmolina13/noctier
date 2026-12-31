@@ -8,7 +8,7 @@ import AppKit
 /// value, which reads as wide gaps on short values (user feedback); compact
 /// hugs the current number instead.
 enum MenuBarMetricSpacing: String, CaseIterable {
-    case standard, compact
+    case standard, compact, custom
 
     static var current: MenuBarMetricSpacing {
         let raw = UserDefaults.standard.string(forKey: DefaultsKey.menuBarMetricSpacing) ?? ""
@@ -198,12 +198,61 @@ enum MenuBarSpacingSupport {
         return out
     }
 
+    private static let compactSpacerImage = NSImage(size: NSSize(width: 2.5, height: 1))
+    private static var customSpacerImages: [Int: NSImage] = [:]
+
     /// The glue string drawn between two metric blocks.
     static func blockGlue(readableStyle: Bool, spacing: MenuBarMetricSpacing) -> String {
         switch spacing {
         case .standard: return readableStyle ? "  " : " "
-        case .compact: return readableStyle ? " " : "\u{200A}"
+        case .compact, .custom: return readableStyle ? " " : "\u{200A}"
         }
+    }
+
+    /// Exact point gap used between dense metric blocks in compact or custom
+    /// spacing modes. `NSFont.monospacedSystemFont` advances `U+200A` almost as
+    /// wide as a full space (~7pt), so a transparent spacer attachment keeps
+    /// spacing exact regardless of the status font.
+    static func blockSpacerWidth(readableStyle: Bool,
+                                 spacing: MenuBarMetricSpacing,
+                                 customSpacing: Double? = nil) -> CGFloat? {
+        if spacing == .custom {
+            let value = customSpacing ?? MenuBarCustomStatsSupport.customSpacing()
+            return CGFloat(Defaults.sanitizedMenuBarCustomSpacing(value))
+        }
+        guard !readableStyle, spacing == .compact else { return nil }
+        return 2.5
+    }
+
+    /// Cached transparent attachment so `metricTitleMatches` preserves image
+    /// pointer identity across ticks and skips redundant button writes.
+    static func spacerAttachment(width: CGFloat) -> NSAttributedString {
+        let clamped = max(0, width)
+        guard clamped > 0.01 else { return NSAttributedString(string: "") }
+        let image: NSImage
+        if abs(clamped - 2.5) < 0.01 {
+            image = compactSpacerImage
+        } else {
+            let key = Int((clamped * 2).rounded())
+            if let cached = customSpacerImages[key] {
+                image = cached
+            } else {
+                let created = NSImage(size: NSSize(width: CGFloat(key) / 2, height: 1))
+                customSpacerImages[key] = created
+                image = created
+            }
+        }
+        let attachment = NSTextAttachment()
+        attachment.image = image
+        attachment.bounds = NSRect(x: 0, y: 0, width: image.size.width, height: 1)
+        return NSAttributedString(attachment: attachment)
+    }
+
+    static func blockGlueAttributed(readableStyle: Bool, spacing: MenuBarMetricSpacing) -> NSAttributedString {
+        if let width = blockSpacerWidth(readableStyle: readableStyle, spacing: spacing) {
+            return spacerAttachment(width: width)
+        }
+        return NSAttributedString(string: blockGlue(readableStyle: readableStyle, spacing: spacing))
     }
 
     /// MenuBarRenderer wraps each cached image in a fresh attachment every tick.

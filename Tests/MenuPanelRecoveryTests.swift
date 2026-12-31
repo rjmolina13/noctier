@@ -65,9 +65,18 @@ enum MenuPanelRecoveryTests {
     }
     final class View {
         var window: NSWindow?
+        var protectsPage = false
+        var controlMouseDown: NSEvent?
+        func isControlClick(_ event: NSEvent) -> Bool { event === controlMouseDown }
         func layoutSubtreeIfNeeded() {}
     }
-    final class Controller { let view = View() }
+    enum PanelPageMarker {
+        static func find(in view: View) -> View? { view.protectsPage ? view : nil }
+    }
+    final class Controller {
+        let view = View()
+        var viewIfLoaded: View? { view }
+    }
     final class NSStatusBarButton {
         var window: NSWindow? = NSWindow(CGRect(x: 682, y: 1050, width: 36, height: 30))
         var bounds = CGRect(x: 0, y: 0, width: 36, height: 30)
@@ -147,6 +156,7 @@ enum MenuPanelRecoveryTests {
         let button: NSStatusBarButton? = NSStatusBarButton()
         var drawnPoint: CGPoint?
         func localPoint(_ point: CGPoint, on screen: NSScreen, in button: NSStatusBarButton) -> CGPoint? { drawnPoint }
+        func mainItemAnchorRect() -> NSRect? { button?.bounds }
         func setMicBadgeHeld(_ value: Bool) { held = value }
     }
     typealias MetricDetailKind = String
@@ -159,6 +169,7 @@ enum MenuPanelRecoveryTests {
     final class NotchService {
         static let shared = NotchService()
         var acceptsSystemFeedback = false
+        func openAppPanel(toggle: Bool) {}
         func showMetric(_ metric: String, fromMenuBar reading: MenuBarMetric) {}
     }
     final class MenuPanelFocus {
@@ -171,6 +182,7 @@ enum MenuPanelRecoveryTests {
         func setSwitchingMetricAnchor(_ value: Bool) { switching = value }
         func setPopoverVisible(_ value: Bool) { popoverIsVisible = value }
         func clearMetricFocus() { activeMetric = nil }
+        func showNormalPanel() { activeMetric = nil }
     }
     enum Needs { case none, network }
     final class SystemMonitor {
@@ -190,8 +202,9 @@ enum MenuPanelRecoveryTests {
         var viewKeepsPopoverOpen = false
         var isPresentingPopoverModal = false
         var anchorScreen: NSScreen?
+        var hasWorkInProgress: Bool { isPresentingPopoverModal }
         var preventsPopoverDismissal: Bool {
-            viewKeepsPopoverOpen || isPresentingPopoverModal
+            viewKeepsPopoverOpen || hasWorkInProgress
         }
     }
     enum StatusItemAnchorSupport {
@@ -220,9 +233,15 @@ enum MenuPanelRecoveryTests {
                 panelWindowNumber: panelWindowNumber, event: event, secondsSinceLastReopen: secondsSinceLastReopen)
         }
     }
+    final class FilePicker {
+        var isPresenting = false
+        var cancellations = 0
+        func cancel() { cancellations += 1 }
+    }
     class Fixture {
+        let popoverFilePicker = FilePicker()
         let popover = Popover()
-        let statusController = StatusController()
+        let statusController: StatusController! = StatusController()
         var popoverIsClosing = false
         var popoverCloseFadeSerial = 0
         var popoverIsFadingOut = false
@@ -256,6 +275,9 @@ enum MenuPanelRecoveryTests {
         ]
         var popoverPositioningPanel: NSPanel?
         var popoverDriftObservers: [NSObjectProtocol] = []
+        weak var reopenedPage: View?
+        func reanchorMainPopover() {}
+        func logPanelDismissal(source: String, event: NSEvent?, location: NSPoint) {}
         var monitors = false
         func removePopoverDismissMonitor() { monitors = false }
         func installPopoverDismissMonitor() { monitors = true }
@@ -335,6 +357,32 @@ enum MenuPanelRecoveryTests {
                 host.popoverWillClose(Notification(name: Notification.Name("willClose")))
                 host.popoverDidClose(Notification(name: Notification.Name("closed")))
             }
+        }
+        do {
+            let host = setup()
+            let state = PanelInteractionState.shared
+            let page = host.popover.contentViewController!.view
+            page.protectsPage = true
+            notifyCloses(host)
+            host.closePopoverNow(animated: false, reason: .statusItem, completion: nil)
+            state.viewKeepsPopoverOpen = true
+            host.toggleMainPopover()
+            expect(host.popover.isShown && !state.preventsPopoverDismissal,
+                   "a logo reopen of the retained page permits an immediate outside click")
+            host.handlePopoverMouseDown(event()!)
+            expect(!state.preventsPopoverDismissal, "a passive click leaves the reopened panel dismissible")
+            let control = event()!
+            page.controlMouseDown = control
+            host.handlePopoverMouseDown(control)
+            expect(state.preventsPopoverDismissal, "the first page control restores the hold before dispatch")
+            host.toggleMainPopover()
+            NSAnimationContext.finish()
+            expect(!host.popover.isShown && !state.preventsPopoverDismissal, "the logo closes a restored page")
+            host.toggleMainPopover()
+            host.closePopoverNow(animated: false, reason: .outsideClick, completion: nil)
+            host.showPopover()
+            host.handlePopoverMouseDown(control)
+            expect(!state.preventsPopoverDismissal, "a later non-logo open cannot consume a stale pending click")
         }
         for corrected in [false, true] {
             let host = setup(corrected: corrected)
@@ -692,25 +740,30 @@ enum MenuPanelRecoveryTests {
             sideSettings.windowNumber = 88
             host.settingsWindow = sideSettings
             let sideEvent = event(window: 88)!
-            expect(!host.shouldDismissPopover(forLocalEvent: sideEvent),
-                   "side-by-side Settings window does not dismiss the live preview panel")
+            expect(host.shouldDismissPopover(forLocalEvent: sideEvent),
+                   "clicking Settings beside the panel dismisses it")
 
             let overlappingSettings = NSWindow(CGRect(x: 500, y: 500, width: 400, height: 400))
             overlappingSettings.windowNumber = 89
             host.settingsWindow = overlappingSettings
             let overlapEvent = event(window: 89)!
             expect(host.shouldDismissPopover(forLocalEvent: overlapEvent),
-                   "overlapping Settings window dismisses the panel")
+                   "clicking Settings over the panel dismisses it")
 
             PanelInteractionState.shared.viewKeepsPopoverOpen = true
             expect(!host.shouldDismissPopover(forLocalEvent: overlapEvent),
-                   "dismissal protection keeps panel open even when Settings window overlaps")
+                   "a hosted view can keep the panel open when clicking Settings")
             PanelInteractionState.shared.viewKeepsPopoverOpen = false
 
             PanelInteractionState.shared.isPresentingPopoverModal = true
             expect(!host.shouldDismissPopover(forLocalEvent: overlapEvent),
-                   "modal presentation keeps panel open even when Settings window overlaps")
+                   "modal presentation keeps the panel open when clicking Settings")
             PanelInteractionState.shared.isPresentingPopoverModal = false
+
+            host.popoverFilePicker.isPresenting = true
+            expect(!host.shouldDismissPopover(forLocalEvent: overlapEvent),
+                   "a reopened menu stays open while its file chooser is visible")
+            host.popoverFilePicker.isPresenting = false
 
             let popoverEvent = event(window: 71)!
             expect(!host.shouldDismissPopover(forLocalEvent: popoverEvent),
@@ -743,6 +796,8 @@ enum MenuPanelRecoveryTests {
             notifyCloses(host)
             let window = host.popover.contentViewController!.view.window!
             host.closePopoverNow(animated: true, reason: .statusItem, completion: nil)
+            expect(host.popoverFilePicker.cancellations == 1,
+                   "closing from the status item cancels the file picker before the fade completes")
             expect(host.popover.isShown && host.popoverIsClosing && window.alphaValue == 0 && window.ignoresMouseEvents,
                    "an animated close fades the panel out and stops it taking clicks")
             NSAnimationContext.finish()
@@ -890,7 +945,7 @@ enum MenuPanelRecoveryTests {
             close(host)
             DispatchQueue.main.drain()
             expect(!host.popover.isShown && source.activations == 0,
-                   "a close Vorssaint did not ask for does not hand activation back")
+                   "a close Noctier did not ask for does not hand activation back")
         }
         do {
             let host = setup()
@@ -942,7 +997,7 @@ enum MenuPanelRecoveryTests {
             NSWorkspace.shared.frontmostApplication = NSRunningApplication(pid: 777)
             host.showPopover(animate: false)
             expect(NSWorkspace.shared.frontmostApplication === NSRunningApplication.current,
-                   "on a desktop Space the panel still activates Vorssaint")
+                   "on a desktop Space the panel still activates Noctier")
         }
         runPresentationDiagnostics(expect)
     }

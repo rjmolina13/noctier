@@ -100,9 +100,9 @@ enum FinderNewFileService {
     /// Only an explicit Clear all permissions/uninstall may change it.
     static func clearExtensionPermission() -> Bool {
         #if VORSSAINT_DEVELOPMENT
-        let id = "com.vorssaint.utils.dev.finder-new-file"
+        let id = "com.noctier.app.dev.finder-new-file"
         #else
-        let id = "com.vorssaint.utils.finder-new-file"
+        let id = "com.noctier.app.finder-new-file"
         #endif
         // Use the exact identifier and verify the system election, rather
         // than relying on a potentially stale FinderSync enablement query.
@@ -190,8 +190,8 @@ enum FinderNewFileService {
                     panel.directoryURL = URL(fileURLWithPath: suggestedPath, isDirectory: true)
                 }
                 NSApp.activate(ignoringOtherApps: true)
-                panel.begin { [weak panel] response in
-                    guard let panel, destinationPanel === panel else { return }
+                panel.begin { [weak weakPanel = panel] response in
+                    guard let panel = weakPanel, destinationPanel === panel else { return }
                     destinationPanel = nil
                     guard response == .OK, let directory = panel.url, !quitting,
                           FinderNewFileRequest.isLocalDirectoryURL(directory) else { return }
@@ -248,7 +248,7 @@ enum FinderNewFileSender {
               let token = event.attributeDescriptor(forKeyword: AEKeyword(keySenderAuditTokenAttr))?.data,
               token.count == 32,
               let plugIns = Bundle.main.builtInPlugInsURL else { return false }
-        let extensionURL = plugIns.appendingPathComponent("VorssaintFinderNewFile.appex", isDirectory: true)
+        let extensionURL = plugIns.appendingPathComponent("NoctierFinderNewFile.appex", isDirectory: true)
         let flags = SecCSFlags(rawValue: 0)
         var expected: SecStaticCode?
         guard SecStaticCodeCreateWithPath(extensionURL as CFURL, flags, &expected) == errSecSuccess,

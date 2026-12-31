@@ -83,7 +83,7 @@ enum CleanerSupport {
     static func isProtectedBundleID(_ id: String) -> Bool {
         let lowered = id.lowercased()
         let wrapped = "." + lowered + "."
-        if wrapped.contains(".com.apple.") || wrapped.contains(".com.vorssaint.")
+        if wrapped.contains(".com.apple.") || wrapped.contains(".com.noctier.")
             || wrapped.contains(".developer.apple.") || wrapped.contains(".is.workflow.") {
             return true
         }

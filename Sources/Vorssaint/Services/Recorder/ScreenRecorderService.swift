@@ -57,7 +57,7 @@ private final class RecorderSession: NSObject, RecorderCaptureEngineDelegate, @u
     private let streamHeardSinceTap = RecorderAudioFlag()
     private let pointer: RecorderPointerSampler?
     private let typing: RecorderTypingSampler?
-    private let writerQueue = DispatchQueue(label: "com.vorssaint.recorder.writer",
+    private let writerQueue = DispatchQueue(label: "com.noctier.recorder.writer",
                                             qos: .userInitiated)
     private let startGate = RecorderStartGate()
     /// Immutable for the whole session, which is what makes it safe to touch
@@ -85,6 +85,9 @@ private final class RecorderSession: NSObject, RecorderCaptureEngineDelegate, @u
         typing = region == nil ? nil : RecorderTypingSampler(pauseClock: pauseClock)
         super.init()
         engine.delegate = self
+        writer.onFailure = { [weak self] failure in
+            DispatchQueue.main.async { self?.onUnexpectedStop?(failure) }
+        }
         microphone?.onSample = { [weak self] sampleBuffer in
             self?.append(sampleBuffer, kind: .microphone)
         }
@@ -235,6 +238,11 @@ private final class RecorderSession: NSObject, RecorderCaptureEngineDelegate, @u
             ownProcess: ProcessInfo.processInfo.processIdentifier)
     }
 
+    /// Notices a file that failed while no new sample arrives.
+    func checkFile() {
+        writerQueue.async { [writer] in writer.reportFailure() }
+    }
+
     var isPaused: Bool { pauseClock.isPaused }
 
     func pause(at time: CFTimeInterval) -> Bool {
@@ -282,17 +290,26 @@ private final class RecorderSession: NSObject, RecorderCaptureEngineDelegate, @u
             ? (nil, nil) : await MainActor.run { (pointer?.stop(), typing?.stop()) }
         writerQueue.sync {}
         let hasMedia = writer.hasRequiredMedia
-        let written = await writer.finish(at: end)
-        if written, isAudioOnly, !hasMedia {
+        var written = await writer.finish(at: end)
+        if !written, !isAudioOnly, await RecorderTakeStore.shared.holdsReadableVideo(take) {
+            // The end is lost, but everything up to the last index is a
+            // recording like any other and is delivered as one.
+            finalizationFailure = writer.failure ?? .writerFailed
+            written = true
+        } else if written, isAudioOnly, !hasMedia {
             finalizationFailure = .noMedia
         } else if !written {
-            finalizationFailure = isAudioOnly && !hasMedia && !writer.didFail ? .noMedia : .writerFailed
+            finalizationFailure = isAudioOnly && !hasMedia && !writer.didFail
+                ? .noMedia : writer.failure ?? .writerFailed
         }
         if written, let track, !track.isEmpty {
             try? track.encoded().write(to: take.pointerURL, options: .atomic)
         }
         if written, let typingTrack, !typingTrack.isEmpty, let data = typingTrack.encoded() {
             try? data.write(to: take.typingURL, options: .atomic)
+        }
+        if written, let mask = engine.windowMask {
+            RecorderSupport.writeWindowMask(mask, to: take.windowMaskURL)
         }
         return written
     }
@@ -450,7 +467,8 @@ final class ScreenRecorderService: ObservableObject {
     func recordAudio(systemAudio: Bool, microphone: Bool) {
         guard !isTerminating, AppFeature.screenRecorder.isAvailable, !hasActiveCapture,
               systemAudio || microphone else { return }
-        guard RecorderSupport.canStart(freeBytes: RecorderTakeStore.shared.freeBytes()) else {
+        guard RecorderSupport.canStart(freeBytes: RecorderTakeStore.shared.freeBytes(),
+                                       physicalBytes: RecorderTakeStore.shared.physicalBytes()) else {
             reportNoSpace()
             return
         }
@@ -543,7 +561,8 @@ final class ScreenRecorderService: ObservableObject {
             Permissions.shared.requestAccessibility()
             return false
         }
-        guard RecorderSupport.canStart(freeBytes: RecorderTakeStore.shared.freeBytes()) else {
+        guard RecorderSupport.canStart(freeBytes: RecorderTakeStore.shared.freeBytes(),
+                                       physicalBytes: RecorderTakeStore.shared.physicalBytes()) else {
             reportNoSpace()
             return false
         }
@@ -682,7 +701,9 @@ final class ScreenRecorderService: ObservableObject {
         let region = session.region
         session.onUnexpectedStop = { [weak self, weak session] failure in
             guard let self, let session, self.session === session, !self.isFinishing else { return }
-            if session.isAudioOnly { self.report(failure) }
+            // A file that failed is reported once its take is settled, when
+            // it is known whether anything could be kept.
+            if session.isAudioOnly, failure != .writerFailed, failure != .diskFull { self.report(failure) }
             // The stream ended without being asked to. Whatever was recorded
             // is still worth keeping, so this closes the file rather than
             // throwing the take away.
@@ -790,6 +811,7 @@ final class ScreenRecorderService: ObservableObject {
         elapsedSeconds = Int(session.elapsed(at: CACurrentMediaTime()))
         indicator?.update(elapsed: RecorderSupport.elapsedLabel(seconds: elapsedSeconds))
         checkDiskSpace()
+        session.checkFile()
     }
 
     func togglePause() {
@@ -817,7 +839,8 @@ final class ScreenRecorderService: ObservableObject {
         isCheckingDisk = true
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let low = RecorderSupport.shouldStopForDisk(
-                freeBytes: RecorderTakeStore.shared.freeBytes())
+                freeBytes: RecorderTakeStore.shared.freeBytes(),
+                physicalBytes: RecorderTakeStore.shared.physicalBytes())
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.isCheckingDisk = false
@@ -885,7 +908,16 @@ final class ScreenRecorderService: ObservableObject {
             RecorderTakeStore.shared.delete(session.take)
         } else if written {
             if session.isAudioOnly { RecorderTakeStore.shared.finishAudioCapture(session.take, written: true) }
-            let warning = session.finalizationFailure == .noMedia ? strings.audioNoMedia : nil
+            let warning: String? = switch session.finalizationFailure {
+            case .noMedia: strings.audioNoMedia
+            case .diskFull: strings.stoppedNoSpaceHUD
+            default: nil
+            }
+            // Said apart from the delivery: a reason would skip the editor.
+            if session.finalizationFailure == .writerFailed {
+                NSSound.beep()
+                report(.writerFailed)
+            }
             deliver(session.take, audioOnly: session.isAudioOnly, reason: reason ?? warning)
         } else {
             if session.isAudioOnly {
@@ -894,7 +926,11 @@ final class ScreenRecorderService: ObservableObject {
             } else {
                 RecorderTakeStore.shared.delete(session.take)
             }
-            report(session.finalizationFailure ?? .writerFailed)
+            if session.finalizationFailure == .diskFull {
+                QuickToolHUD.show(icon: "record.circle", message: strings.noSpaceTitle)
+            } else {
+                report(session.finalizationFailure ?? .writerFailed)
+            }
         }
         // Keep video protected through delivery, including any synchronous
         // callbacks from showing the editor or reporting a failed save.

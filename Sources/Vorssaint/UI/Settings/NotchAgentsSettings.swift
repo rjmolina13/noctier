@@ -14,6 +14,8 @@ struct NotchAgentsSettingsControls: View {
     @AppStorage(DefaultsKey.notchAgentsOpenCode) private var opencode = true
     @AppStorage(DefaultsKey.notchAgentsCopilot) private var copilot = true
     @AppStorage(DefaultsKey.notchAgentsCursor) private var cursor = true
+    @AppStorage(DefaultsKey.notchAgentsAntigravity) private var antigravity = true
+    @AppStorage(DefaultsKey.notchAgentsGemini) private var gemini = true
     @AppStorage(DefaultsKey.notchAgentsCardOrder) private var cardOrder = ""
     @AppStorage(DefaultsKey.notchAgentsHiddenCards) private var hiddenCards = ""
     @AppStorage(DefaultsKey.notchAgentsLimitDisplay) private var limitDisplay = NotchAgentLimitDisplay.remaining.rawValue
@@ -54,8 +56,11 @@ struct NotchAgentsSettingsControls: View {
             providerRow(.opencode, isOn: $opencode)
             providerRow(.copilot, isOn: $copilot)
             providerRow(.cursor, isOn: $cursor)
+            providerRow(.antigravity, isOn: $antigravity)
+            providerRow(.gemini, isOn: $gemini)
             if claude { ClaudeAccountSettings() }
             if codex { CodexAccountsSettings() }
+            if antigravity { AntigravityHookSettings() }
 
             Divider()
             Text(text.cardsTitle).font(.subheadline.weight(.medium))
@@ -105,7 +110,8 @@ struct NotchAgentsSettingsControls: View {
                                       display: NotchAgentLimitDisplay(rawValue: limitDisplay) ?? .remaining,
                                       focus: NotchAgentLimitFocus(rawValue: limitFocus) ?? .mostUsed,
                                       provider: claude ? .claude : codex ? .codex : opencode ? .opencode
-                                        : copilot ? .copilot : .cursor)
+                                        : copilot ? .copilot : cursor ? .cursor
+                                        : antigravity ? .antigravity : .gemini)
                     .padding(.leading, settingsRowTextInset)
             }
 
@@ -272,7 +278,7 @@ struct NotchAgentsSettingsControls: View {
             Spacer(minLength: 12)
             // One agent stays on; turning the section off stops all.
             Toggle(provider.displayName, isOn: isOn).labelsHidden().toggleStyle(.switch)
-                .disabled(isOn.wrappedValue && [claude, codex, opencode, copilot, cursor].filter { $0 }.count <= 1)
+                .disabled(isOn.wrappedValue && [claude, codex, opencode, copilot, cursor, antigravity, gemini].filter { $0 }.count <= 1)
         }
     }
 
@@ -330,7 +336,8 @@ private struct NotchAgentStripSample: View {
 
     var body: some View {
         NotchAgentReadoutTimeline(readout: readout) { date in
-            let working = usage.snapshot.live.first?.provider ?? provider
+            let sample = NotchAgentSupport.stripSampleSnapshot(usage.snapshot, provider: provider, focus: focus, now: date)
+            let working = NotchAgentSupport.stripProvider(sample, readout: readout, focus: focus, now: date) ?? provider
             HStack(spacing: 0) {
                 NotchAgentGlyph(provider: working, size: 11)
                     .frame(maxWidth: .infinity, alignment: .leading)

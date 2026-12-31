@@ -24,7 +24,7 @@ enum AgentUsageArchive {
 
     private static let fileName = "agent-usage.bin"
     private static let magic: [UInt8] = Array("VAUA".utf8)
-    private static let format = 8
+    private static let format = 9
 
     /// The parser and the store change between versions; what one build
     /// read is not taken for what another would have.
@@ -34,7 +34,7 @@ enum AgentUsageArchive {
     /// its build stamp tells two of them apart.
     static func build(info: [String: Any]?) -> String {
         let version = "\(info?["CFBundleShortVersionString"] as? String ?? "")-\(info?["CFBundleVersion"] as? String ?? "")"
-        guard let stamp = info?["VorssaintBuildCommit"] as? String else { return version }
+        guard let stamp = info?["NoctierBuildCommit"] as? String else { return version }
         return "\(version) \(stamp)"
     }
 
@@ -386,6 +386,19 @@ enum AgentUsageArchive {
                     writer.optional(gap.undatedThrough) { $0.date($1) }
                 }
             }
+            if provider == .antigravity {
+                bool(value.antigravitySubagent)
+                string(value.antigravityRoot)
+                bool(value.antigravityNamedWorkspace)
+                optional(value.antigravityFinalDate) { $0.date($1) }
+                optional(value.antigravityModelDate) { $0.date($1) }
+                let steps = value.antigravitySeenSteps.sorted()
+                count(steps.count)
+                for step in steps { int(step) }
+            }
+            if provider == .gemini {
+                bool(value.geminiTurnOpen)
+            }
         }
     }
 
@@ -580,6 +593,21 @@ enum AgentUsageArchive {
                         && (gap.minute == nil) != (gap.undatedThrough == nil) && gap.minute != Int.max
                 }) else { throw Malformed() }
                 value.restoreUnmeteredResponses(responses)
+            }
+            if provider == .antigravity {
+                value.antigravitySubagent = try bool()
+                value.antigravityRoot = try string()
+                value.antigravityNamedWorkspace = try bool()
+                value.antigravityFinalDate = try optional { try $0.date() }
+                value.antigravityModelDate = try optional { try $0.date() }
+                let stepCount = try count()
+                var steps = Set<Int>()
+                steps.reserveCapacity(stepCount)
+                for _ in 0..<stepCount { steps.insert(try int()) }
+                value.antigravitySeenSteps = steps
+            }
+            if provider == .gemini {
+                value.geminiTurnOpen = try bool()
             }
             return value
         }

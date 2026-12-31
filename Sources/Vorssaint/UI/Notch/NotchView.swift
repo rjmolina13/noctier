@@ -58,6 +58,7 @@ struct NotchView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .environment(\.colorScheme, .dark)
             .environment(\.notchPresentation, true)
+            .environment(\.menuPanelFilePicker, service.mediaFilePicker)
             .environment(\.notchGlassSurface, usesGlassSurface)
             .tint(.white)
             .accessibilityIdentifier("notch.surface")
@@ -149,6 +150,7 @@ struct NotchView: View {
                             NotchNoticeView(notice: notice, geometry: service.geometry, hidesMascot: service.mascotBridging)
                         }
                     }
+                    .modifier(NotchMusicSwipeFeedback(enabled: notice.event == .track))
                     // Beside a camera the notice reaches further toward its
                     // wider side, and takes clicks all the way to its end.
                     .contentShape(Rectangle().offset(x: floats ? 0
@@ -204,6 +206,7 @@ struct NotchView: View {
                     .modifier(NotchMascotActivityVisit(service: service,
                                                        track: service.mascotTrack(overActivityStrip: strip),
                                                        ownStrip: true))
+                    .offset(x: activity == .agents ? service.surfaceShift : 0)
                     .transition(companionSwap)
             }
         } else if let departingMusic = service.departingMusic ?? service.lingeringMusic {
@@ -537,9 +540,13 @@ struct NotchView: View {
         .help(text.switchSection + "  ⌘K")
     }
 
+    private var appPanel: MenuPanelView {
+        MenuPanelView(notchSize: pageSize, navigation: service.appPanelNavigation, filePicker: service.mediaFilePicker)
+    }
+
     @ViewBuilder private var content: some View {
         if service.showingAppPanel {
-            MenuPanelView(notchSize: pageSize)
+            appPanel
         } else if let metric = service.selectedMetric {
             if metric == .fan {
                 NotchFanControlView()
@@ -625,11 +632,39 @@ enum NotchRestingBattery {
         }
     }
 
-    /// The icon empties with the charge, as the menu bar's does.
+    /// The icon empties with the charge, on the adapter too; the bolt is
+    /// drawn over it there (issue #3030).
     static func symbol(for power: PowerReading) -> String {
-        BatteryPowerSupport.menuBarSymbol(percent: power.chargePercent ?? 100,
-                                          isCharging: power.isCharging,
-                                          externalConnected: power.externalConnected)
+        BatteryPowerSupport.levelSymbol(percent: power.chargePercent ?? 100)
+    }
+
+    static func showsBolt(for power: PowerReading) -> Bool {
+        BatteryPowerSupport.showsBolt(isCharging: power.isCharging, externalConnected: power.externalConnected)
+    }
+}
+
+/// The resting charge's glyph: the level it holds, with the bolt over it on
+/// external power, cut out of the fill as the system's own battery draws it.
+struct NotchRestingBatteryGlyph: View {
+    let power: PowerReading
+    let size: CGFloat
+    var weight: Font.Weight = .regular
+
+    var body: some View {
+        Image(systemName: NotchRestingBattery.symbol(for: power))
+            .font(.system(size: size, weight: weight))
+            .overlay {
+                if NotchRestingBattery.showsBolt(for: power) {
+                    ZStack {
+                        Image(systemName: "bolt.fill").font(.system(size: size * 0.62, weight: .black))
+                            .blendMode(.destinationOut)
+                        Image(systemName: "bolt.fill").font(.system(size: size * 0.5, weight: .regular))
+                    }
+                    // Centred on the body, not on the body and its tip.
+                    .offset(x: -size * 0.09)
+                }
+            }
+            .compositingGroup()
     }
 }
 
@@ -654,8 +689,6 @@ struct NotchRestingStrip: View {
         NotchRestingBattery.tint(for: service.power, tint: lowBatteryTint, threshold: lowBatteryThreshold,
                                  early: earlyBatteryWarning, earlyThreshold: earlyBatteryThreshold)
     }
-
-    private var batterySymbol: String { NotchRestingBattery.symbol(for: service.power) }
 
     /// Centre battery content inside the wing's visible area, past its curved shoulder.
     private var restingBatteryInset: CGFloat {
@@ -687,7 +720,7 @@ struct NotchRestingStrip: View {
                                     .clipShape(RoundedRectangle(cornerRadius: 5))
                             }
                         case .battery:
-                            Image(systemName: batterySymbol).font(.system(size: 12))
+                            NotchRestingBatteryGlyph(power: service.power, size: 12)
                                 .foregroundStyle(batteryTint)
                                 .padding(.leading, restingBatteryInset)
                         case .agents:
@@ -761,6 +794,7 @@ struct NotchShape: Shape {
     /// A capsule floating this far inside the top and bottom of the rect,
     /// with its own corners, instead of the outline hanging from the edge.
     var floatingGap: CGFloat? = nil
+    var minimumBodyWidth: CGFloat = 0
     var animatableData: CGFloat {
         get { radius }
         set { radius = newValue }
@@ -768,33 +802,46 @@ struct NotchShape: Shape {
 
     /// The island's outline at a surface of `height`, as its display draws it.
     static func island(height: CGFloat, geometry: NotchGeometry) -> NotchShape {
-        NotchShape(attached: true, radius: NotchLayout.surfaceRadius(height: height), floatingGap: geometry.floatingGap)
+        NotchShape(attached: true, radius: NotchLayout.surfaceRadius(height: height),
+                   floatingGap: geometry.floatingGap, minimumBodyWidth: geometry.minimumBodyWidth)
     }
+
+    /// The built-in display's notch outline as macOS reports it: each curve in
+    /// fractions of its own size, the lower corner reaching this far per radius.
+    private static let shoulderHandle: CGFloat = 0.776
+    private static let cornerExtent: CGFloat = 1.3269
+    private static let cornerProfile: (CGFloat, CGFloat, CGFloat) = (0.31572, 0.56805, 0.20905)
 
     func path(in rect: CGRect) -> Path {
         guard attached else { return Path(roundedRect: rect, cornerRadius: radius) }
         if let floatingGap { return Path(NotchLayout.capsulePath(in: rect, gap: floatingGap)) }
-        let shoulder = NotchLayout.shoulder(height: rect.height)
-        let bottom = min(radius, rect.height / 2, (rect.width - shoulder * 2) / 2)
-        let tangent: CGFloat = 0.55228475
+        let shoulder = NotchLayout.shoulder(in: rect.size, minimumBodyWidth: minimumBodyWidth)
+        let corner = min(radius * Self.cornerExtent, rect.height / 2, (rect.width - shoulder * 2) / 2)
+        let (w, h) = (rect.width, rect.height)
+        let s = Self.shoulderHandle
+        let (a, c, m) = Self.cornerProfile
+        func right(_ inward: CGFloat, _ down: CGFloat) -> CGPoint {
+            CGPoint(x: w - shoulder - inward * corner, y: h - corner + down * corner)
+        }
+        func left(_ inward: CGFloat, _ down: CGFloat) -> CGPoint {
+            CGPoint(x: shoulder + inward * corner, y: h - corner + down * corner)
+        }
         var path = Path()
         path.move(to: CGPoint(x: 0, y: 0))
-        path.addLine(to: CGPoint(x: rect.width, y: 0))
-        path.addCurve(to: CGPoint(x: rect.width - shoulder, y: shoulder),
-                      control1: CGPoint(x: rect.width - shoulder * tangent, y: 0),
-                      control2: CGPoint(x: rect.width - shoulder, y: shoulder * (1 - tangent)))
-        path.addLine(to: CGPoint(x: rect.width - shoulder, y: rect.height - bottom))
-        path.addCurve(to: CGPoint(x: rect.width - shoulder - bottom, y: rect.height),
-                      control1: CGPoint(x: rect.width - shoulder, y: rect.height - bottom * (1 - tangent)),
-                      control2: CGPoint(x: rect.width - shoulder - bottom * (1 - tangent), y: rect.height))
-        path.addLine(to: CGPoint(x: shoulder + bottom, y: rect.height))
-        path.addCurve(to: CGPoint(x: shoulder, y: rect.height - bottom),
-                      control1: CGPoint(x: shoulder + bottom * (1 - tangent), y: rect.height),
-                      control2: CGPoint(x: shoulder, y: rect.height - bottom * (1 - tangent)))
+        path.addLine(to: CGPoint(x: w, y: 0))
+        path.addCurve(to: CGPoint(x: w - shoulder, y: shoulder),
+                      control1: CGPoint(x: w - shoulder * s, y: 0),
+                      control2: CGPoint(x: w - shoulder, y: shoulder * (1 - s)))
+        path.addLine(to: right(0, 0))
+        path.addCurve(to: right(m, 1 - m), control1: right(0, a), control2: right(0, c))
+        path.addCurve(to: right(1, 1), control1: right(1 - c, 1), control2: right(1 - a, 1))
+        path.addLine(to: left(1, 1))
+        path.addCurve(to: left(m, 1 - m), control1: left(1 - a, 1), control2: left(1 - c, 1))
+        path.addCurve(to: left(0, 0), control1: left(0, c), control2: left(0, a))
         path.addLine(to: CGPoint(x: shoulder, y: shoulder))
         path.addCurve(to: .zero,
-                      control1: CGPoint(x: shoulder, y: shoulder * (1 - tangent)),
-                      control2: CGPoint(x: shoulder * tangent, y: 0))
+                      control1: CGPoint(x: shoulder, y: shoulder * (1 - s)),
+                      control2: CGPoint(x: shoulder * s, y: 0))
         path.closeSubpath()
         return path
     }
@@ -813,9 +860,9 @@ extension NotchModule: PanelOrderItem {
         case .music: return FeatureStrings.radialMenu(language).mediaNowPlaying
         case .clipboard: return FeatureStrings.clipboard(language).title
         case .captures: return FeatureStrings.recentCaptures(language).title
-        case .files: return FeatureStrings.notch(language).files
+        case .files: return Strings.localized(language).shelfName
         case .system: return FeatureStrings.notch(language).system
-        case .tools: return FeatureStrings.notch(language).tools
+        case .tools: return Strings.localized(language).launcherName
         case .scratchpad: return FeatureStrings.scratchpad(language).pageTitle
         case .agents: return FeatureStrings.notchAgents(language).title
         case .watch: return FeatureStrings.notchWatch(language).title

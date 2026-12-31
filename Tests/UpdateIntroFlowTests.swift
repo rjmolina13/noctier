@@ -39,6 +39,7 @@ enum UpdateIntroFlowTests {
         func setSettingsWindowOpen(_ open: Bool) {}
     }
     class Fixture {
+        let settingsMediaFilePicker = MenuPanelRecoveryTests.FilePicker()
         var settingsWindow: NSWindow?
         var settingsKeepsAppRegular = false
         var onboardingWindow: NSWindow?
@@ -87,7 +88,7 @@ enum UpdateIntroFlowTests {
     }
 
     static func run(_ suite: TestSuite) {
-        let domain = "com.vorssaint.tests.update-intros.\(UUID().uuidString)"
+        let domain = "com.noctier.tests.update-intros.\(UUID().uuidString)"
         UserDefaults.standard = Foundation.UserDefaults(suiteName: domain)!
         defer {
             UserDefaults.standard.removePersistentDomain(forName: domain)
@@ -245,6 +246,8 @@ enum UpdateIntroFlowTests {
         withSettings.settingsWindow!.level = .floating
         withSettings.settingsFloatsForWhatsNew = true
         close(withSettings.settingsWindow, withSettings)
+        suite.expect(withSettings.settingsMediaFilePicker.cancellations == 1,
+                     "closing the retained Settings window cancels its Media picker")
         suite.expect(WindowActivationPolicy.retention.count == 1
                         && withSettings.settingsWindow?.level == .normal,
                      "closing Settings restores its level without removing the tour from Command Tab")

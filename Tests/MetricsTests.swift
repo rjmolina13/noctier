@@ -8,6 +8,10 @@ import Foundation
 @main
 struct MetricsTests {
     static func main() {
+        // Unordered test windows can lay out scroll content without advancing AppKit scroll animations.
+        var arguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+        arguments["NSScrollAnimationEnabled"] = false
+        UserDefaults.standard.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain)
         let suite = TestSuite()
         if Array(CommandLine.arguments.dropFirst()) == ["--finder-run-loop-test"] {
             FinderNewFileTests.checkMainRunLoopWakeup(suite)
@@ -22,6 +26,9 @@ struct MetricsTests {
                 MetricsFeatureTests.run(suite)
                 DiskCapacityTests.run(suite)
                 MenuBarBatteryWarningTests.run(suite)
+                MenuBarRateBlockTests.run(suite)
+                MenuBarCustomStatsTests.run(suite)
+                StatusItemImageSupportTests.run(suite)
                 ProcessNameContract.run(suite)
                 SystemMonitorCPUTests.run(suite)
                 SystemMonitorPlanTests.run(suite)
@@ -58,6 +65,7 @@ struct MetricsTests {
                 PreferencesFeatureTests.run(suite)
                 DefaultsChangeObserverTests.run(suite)
             }),
+            ("permissions", { PermissionSystemNamingTests.run(suite) }),
             ("app-management", {
                 AppManagementFeatureTests.run(suite)
                 DiskImageHomebrewTests.run(suite)
@@ -90,6 +98,7 @@ struct MetricsTests {
                 MixerInputVolumeContract.run(suite)
                 MixerPercentKeyTests.run(suite)
                 MixerLimiterIdleTests.run(suite)
+                MixerIdleCaptureTests.run(suite)
                 MixerFeatureTests.run(suite)
             }),
             ("audio-priority", { AudioPriorityTests.run(suite) }),
@@ -114,6 +123,7 @@ struct MetricsTests {
                 ScreenshotImageFileTests.run(suite)
                 ScreenshotCanvasModelTests.run(suite)
                 ScreenTextCompletionTests.run(suite)
+                TextRecognitionRecoveryTests.run(suite)
                 ScreenshotOCRControlTests.run(suite)
                 ScreenshotPreviewHoverTests.run(suite)
                 ScreenshotWatermarkTests.run(suite)
@@ -143,9 +153,14 @@ struct MetricsTests {
             ("command-bar", {
                 CommandBarFeatureTests.run(suite)
                 CommandBarSelectionTests.run(suite)
+                UnitCatalogContractTests.run(suite)
+                CommandBarTests.run(suite)
             }),
             ("transient-paste", { TransientPasteTests.run(suite) }),
-            ("notch-music", { NotchMusicExtrasTests.run(suite) }),
+            ("notch-music", {
+                NotchMusicExtrasTests.run(suite)
+                NotchLyricsDirectionTests.run(suite)
+            }),
             ("notch", {
                 NotchTests.run(suite)
                 NotchCompactTests.run(suite)
@@ -157,9 +172,14 @@ struct MetricsTests {
             }),
             ("switcher-model", { SwitcherModelFeatureTests.run(suite) }),
             ("notch-level", { NotchSliderEditingTests.run(suite) }),
-            ("agents", { NotchAgentTests.run(suite) }),
+            ("agents", {
+                NotchAgentTests.run(suite)
+                AntigravityAgentTests.run(suite)
+                AntigravityHookServerTests.run(suite)
+            }),
             ("features", {
                 FeatureCatalogTests.run(suite)
+                FeatureRegistryContractTests.run(suite)
                 PermissionScopeTests.run(suite)
                 MenuPanelSectionGateContract.run(suite)
                 StartupGatingTests.run(suite)
@@ -201,6 +221,7 @@ struct MetricsTests {
                 KeyboardFeatureTests.run(suite)
                 AssistiveKeyboardTests.run(suite)
                 ScreenshotToolShortcutTests.run(suite)
+                WindowCycleShortcutLabelTests.run(suite)
             }),
             ("storage", {
                 RecentCaptureStoreTests.run(suite)
@@ -284,6 +305,12 @@ struct MetricsTests {
                 WallpaperThumbnailTests.run(suite)
             }),
             ("emoji", { CommandBarEmojiContract.run(suite) }),
+            ("menu-bar-tray", {
+                MenuBarTrayTests.run(suite)
+                MenuBarTrayLayoutTests.run(suite)
+                MenuBarTrayAutomationTests.run(suite)
+                MenuBarAppearanceTests.run(suite)
+            }),
         ]
         var selected = Set<String>()
         var listOnly = false

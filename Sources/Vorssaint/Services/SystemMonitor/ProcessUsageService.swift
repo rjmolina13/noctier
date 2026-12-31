@@ -61,6 +61,7 @@ final class ProcessUsageService {
     private var gpuLoading = false
     private var energyLoading = false
     private var networkLoading = false
+    private var networkUnavailable = false
     private var networkLeaseExpiresAt: TimeInterval = 0
     private var networkDeltaTracker = NetworkProcessDeltaTracker()
     private let networkSamplerLock = NSLock()
@@ -122,6 +123,7 @@ final class ProcessUsageService {
         let now = ProcessInfo.processInfo.systemUptime
         cacheLock.lock()
         networkLeaseExpiresAt = NetworkProcessSamplingPolicy.renewedLease(now: now)
+        networkUnavailable = false
         if networkCache?.rows.isEmpty ?? true {
             networkLoading = true
         }
@@ -135,6 +137,7 @@ final class ProcessUsageService {
         if force {
             networkLeaseExpiresAt = 0
             networkLoading = false
+            networkUnavailable = false
             networkDeltaTracker.reset()
         } else {
             networkLeaseExpiresAt = NetworkProcessSamplingPolicy.shortenedLease(
@@ -154,6 +157,14 @@ final class ProcessUsageService {
         defer { cacheLock.unlock() }
         let hasCachedRows = networkCache?.rows.isEmpty == false
         return networkMonitoringActive(now: now) && networkLoading && !hasCachedRows
+    }
+
+    var networkMonitoringIsUnavailable: Bool {
+        let now = ProcessInfo.processInfo.systemUptime
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        let hasCachedRows = networkCache?.rows.isEmpty == false
+        return networkMonitoringActive(now: now) && networkUnavailable && !hasCachedRows
     }
 
     func canActivate(_ row: ProcessUsage) -> Bool {
@@ -291,7 +302,9 @@ final class ProcessUsageService {
             return cached
         }
         if monitoring {
-            networkLoading = true
+            if !networkUnavailable {
+                networkLoading = true
+            }
             cacheLock.unlock()
             startNetworkSampler()
             return []
@@ -357,37 +370,57 @@ final class ProcessUsageService {
         let current = networkMonitoringActive(now: now)
         if !current {
             networkLoading = false
+            networkUnavailable = false
             networkDeltaTracker.reset()
         }
         cacheLock.unlock()
         return current
     }
 
-    private func publishNetworkSamples(_ samples: [NetworkProcessSample], sampleStartedAt: UInt64?) {
+    private func publishNetworkSamples(_ samples: [NetworkProcessSample]?, sampleStartedAt: UInt64?) {
         let now = ProcessInfo.processInfo.systemUptime
         cacheLock.lock()
         // A priming sample only records the baseline and yields no rates; keep
-        // the warming-up state until a real delta exists, or the UI would show
-        // "no activity" for the first ~5 s even during a heavy download.
-        let hadBaseline = networkDeltaTracker.hasBaseline(now: now)
-        let rateSamples = networkDeltaTracker.rates(from: samples, now: now)
-        if hadBaseline {
-            networkLoading = false
-        }
-        cacheLock.unlock()
-
-        let rows = groupedNetworkByApp(rateSamples, sampleStartedAt: sampleStartedAt)
-
-        cacheLock.lock()
-        if rows.isEmpty,
-           let cache = networkCache,
-           !cache.rows.isEmpty,
-           now - cache.updatedAt <= cacheFreshSeconds {
+        // the warming-up state and avoid caching an empty list until a real
+        // delta exists, or the UI would show "no activity" for the first ~5 s
+        // even during a heavy download.
+        let reading = networkDeltaTracker.observe(samples, now: now)
+        switch reading {
+        case .warmingUp:
+            networkUnavailable = false
+            networkLoading = true
             cacheLock.unlock()
             return
+        case .unavailable:
+            networkLoading = false
+            networkUnavailable = true
+            if let cache = networkCache,
+               !cache.rows.isEmpty,
+               now - cache.updatedAt <= cacheFreshSeconds {
+                cacheLock.unlock()
+                return
+            }
+            networkCache = nil
+            cacheLock.unlock()
+            return
+        case .active(let rateSamples):
+            networkLoading = false
+            networkUnavailable = false
+            cacheLock.unlock()
+
+            let rows = groupedNetworkByApp(rateSamples, sampleStartedAt: sampleStartedAt)
+
+            cacheLock.lock()
+            if rows.isEmpty,
+               let cache = networkCache,
+               !cache.rows.isEmpty,
+               now - cache.updatedAt <= cacheFreshSeconds {
+                cacheLock.unlock()
+                return
+            }
+            networkCache = cachedRows(from: rows)
+            cacheLock.unlock()
         }
-        networkCache = cachedRows(from: rows)
-        cacheLock.unlock()
     }
 
     private func networkMonitoringActive(now: TimeInterval) -> Bool {
@@ -504,19 +537,78 @@ final class ProcessUsageService {
         cacheLock.unlock()
 
         let sampleStartedAt: UInt64? = AppFeature.killProcess.isAvailable ? mach_absolute_time() : nil
-        let result = Shell.run("/bin/ps", ["-Aceo", "pid,rss,comm", "-m"])
-        // ps enumerates and ranks the candidates; rss (KiB) is only the
-        // fallback value. The figure shown is the kernel's physical
-        // footprint, the same one Activity Monitor's Memory column uses —
-        // rss counts shared and purgeable pages and over-reports (issue #174).
+        let result = Shell.run("/bin/ps", ["-Aceo", "pid,ppid,rss,comm", "-m"])
         let rows = result.status == 0
-            ? groupedByApp(parsePS(result.output, maxRows: rawProcessRowLimit(for: limit)) { (Double($0) ?? 0) * 1024 }
-                .map { row in
-                    guard let footprint = Self.physicalFootprint(of: row.pid) else { return row }
-                    return ProcessUsage(pid: row.pid, name: row.name, value: footprint)
-                }, sampleStartedAt: sampleStartedAt)
+            ? memoryRows(from: result.output, limit: limit, sampleStartedAt: sampleStartedAt)
             : nil
         return finishMemory(rows, limit: limit)
+    }
+
+    private func memoryRows(from output: String, limit: Int, sampleStartedAt: UInt64?) -> [ProcessUsage] {
+        let candidateLimit = max(limit * 10, 120)
+        var rows: [ProcessUsage] = []
+        var parents: [pid_t: pid_t] = [:]
+        for line in output.split(separator: "\n").dropFirst() {
+            let columns = line.split(maxSplits: 3, whereSeparator: \.isWhitespace)
+            guard columns.count == 4, let pid = pid_t(columns[0]), let parent = pid_t(columns[1]) else { continue }
+            // Even processes outside the memory ranking can link a child to its app.
+            parents[pid] = parent
+            guard rows.count < candidateLimit, let rss = Double(columns[2]), rss > 0 else { continue }
+            // RSS ranks candidates and is a fallback for the physical footprint (issue #174).
+            let value = Self.physicalFootprint(of: pid) ?? rss * 1024
+            rows.append(ProcessUsage(pid: pid,
+                                     name: columns[3].trimmingCharacters(in: .whitespaces),
+                                     value: value))
+        }
+
+        return groupedByApp(rows, sampleStartedAt: sampleStartedAt) { pid in
+            // macOS can retain responsibility after launchd adopts a detached process.
+            let owner = ResponsibleProcess.owner(of: pid)
+            var ancestor = pid
+            var visited: Set<pid_t> = []
+            while ancestor > 1, ancestor != owner, visited.insert(ancestor).inserted {
+                guard let parent = parents[ancestor] else { break }
+                ancestor = parent
+            }
+            if ancestor == owner { return owner }
+            // launchd also starts XPC services that belong to a living app.
+            guard owner > 1, parents[owner] != nil, Self.isBundledXPCService(pid, of: owner) else { return pid }
+            return owner
+        }
+    }
+
+    private static func isBundledXPCService(_ pid: pid_t, of owner: pid_t) -> Bool {
+        guard let app = NSRunningApplication(processIdentifier: owner), !app.isTerminated,
+              let appURL = app.bundleURL, appURL.pathExtension == "app",
+              let appPath = canonicalPath(appURL.path) else { return false }
+
+        var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
+        guard proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0,
+              let executablePath = canonicalPath(String(cString: buffer)) else { return false }
+        let appContents = appPath + "/Contents/"
+        guard executablePath.hasPrefix(appContents) else { return false }
+
+        let macOS = URL(fileURLWithPath: executablePath).deletingLastPathComponent()
+        let contents = macOS.deletingLastPathComponent()
+        let service = contents.deletingLastPathComponent()
+        let services = service.deletingLastPathComponent()
+        guard macOS.lastPathComponent == "MacOS", contents.lastPathComponent == "Contents",
+              service.pathExtension == "xpc", services.lastPathComponent == "XPCServices",
+              services.path.hasPrefix(appContents) else { return false }
+
+        // An embedded framework can host the app's service. A nested app owns its own.
+        let relativeDirectories = services.path.dropFirst(appContents.count).split(separator: "/")
+        guard !relativeDirectories.contains(where: { $0.hasSuffix(".app") }),
+              let bundle = Bundle(url: service),
+              bundle.object(forInfoDictionaryKey: "CFBundlePackageType") as? String == "XPC!",
+              let declaredExecutable = bundle.executableURL else { return false }
+        return canonicalPath(declaredExecutable.path) == executablePath
+    }
+
+    private static func canonicalPath(_ path: String) -> String? {
+        var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        guard realpath(path, &buffer) != nil else { return nil }
+        return String(cString: buffer)
     }
 
     /// The kernel's physical memory footprint of a process, readable for any
@@ -533,39 +625,19 @@ final class ProcessUsageService {
         return Double(info.ri_phys_footprint)
     }
 
-    /// Lines look like "  437  12.5 WindowServer" (value column varies).
-    private func parsePS(_ output: String, maxRows: Int, transform: (String) -> Double) -> [ProcessUsage] {
-        var rows: [ProcessUsage] = []
-        for line in output.split(separator: "\n").dropFirst() {
-            let columns = line.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: true)
-            guard columns.count == 3, let pid = pid_t(columns[0]) else { continue }
-            let value = transform(String(columns[1]))
-            guard value > 0 else { continue }
-            rows.append(ProcessUsage(pid: pid,
-                                     name: String(columns[2]).trimmingCharacters(in: .whitespaces),
-                                     value: value))
-            if rows.count >= maxRows { break }
-        }
-        return rows
-    }
-
-    private func rawProcessRowLimit(for limit: Int) -> Int {
-        max(limit * 10, 120)
-    }
-
     // MARK: - Consolidation
 
-    /// Sums per-process values under each process's responsible app and keeps
-    /// the heaviest `limit` rows. The row's pid becomes the responsible pid,
-    /// so the app's proper name and icon are shown.
-    private func groupedByApp(_ rows: [ProcessUsage], sampleStartedAt: UInt64?) -> [ProcessUsage] {
+    /// Sums per-process values by owner and sorts the heaviest rows first.
+    private func groupedByApp(_ rows: [ProcessUsage],
+                              sampleStartedAt: UInt64?,
+                              ownerForPID: (pid_t) -> pid_t = ResponsibleProcess.owner(of:)) -> [ProcessUsage] {
         var totals: [pid_t: Double] = [:]
         var fallbackNames: [pid_t: String] = [:]
         var unsafeOwners: Set<pid_t> = []
         let identityCutoff = AppFeature.killProcess.isAvailable ? sampleStartedAt : nil
 
         for row in rows {
-            let owner = ResponsibleProcess.owner(of: row.pid)
+            let owner = ownerForPID(row.pid)
             if let identityCutoff, !Self.processExisted(row.pid, before: identityCutoff) {
                 unsafeOwners.insert(owner)
             }

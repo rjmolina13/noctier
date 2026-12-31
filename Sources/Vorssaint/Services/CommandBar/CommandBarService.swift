@@ -261,6 +261,12 @@ final class CommandBarService: ObservableObject {
     private var completedQuery: String?
     /// The last thing typed, kept only in memory so reopening can offer it.
     private var lastQuery = ""
+    /// The remembered text an opening put back, until the field selects it
+    /// once so the first keystroke replaces it.
+    private var rememberedQueryToSelect: String?
+    /// The remembered text an opening put back, while it stands untouched: a
+    /// saved script it names waits for Return instead of running on its own.
+    private var restoredQuery: String?
     /// Where the pointer sat when the bar opened. A row under a pointer that
     /// has not moved must not steal the selection from the keyboard.
     private var lastPointerLocation = NSPoint.zero
@@ -371,6 +377,8 @@ final class CommandBarService: ObservableObject {
             return
         }
         show()
+        // The grid opens on every emoji, not filtered by a remembered search.
+        query = ""
         activeCategory = .emoji
         selectedID = nil
         lastRankedQuery = nil
@@ -447,15 +455,23 @@ final class CommandBarService: ObservableObject {
         if let stableKey { deferredRowShortcut.schedule(stableKey, for: id) }
         reloadPreferenceCaches()
         rememberPasteTarget(for: id)
-        query = ""
+        let remembered = reopening || stableKey != nil ? "" : lastQuery
+        rememberedQueryToSelect = remembered.isEmpty ? nil : remembered
+        restoredQuery = rememberedQueryToSelect
+        query = remembered
         refreshResults()
         adoptASCIIInputSource()
         present(panel, reopening: reopening)
         // Ordering the prepared panel is the keystroke path. Home is filled on
         // the next main-loop turn, when a close or newer opening can supersede it.
         DispatchQueue.main.async { [weak self] in
-            guard let self,
-                  self.presentationLifecycle.completeHomeHydration(
+            guard let self else { return }
+            // SwiftUI hands the remembered text to the field only now.
+            if let editor = (self.presentation == .island ? self.islandHost : self.panel)?.firstResponder as? NSTextView,
+               editor.isFieldEditor {
+                self.selectRememberedQuery(in: editor)
+            }
+            guard self.presentationLifecycle.completeHomeHydration(
                     id, isVisible: self.isVisible) else { return }
             self.prepareHomeForCurrentPresentation()
             self.refreshResults()
@@ -616,10 +632,23 @@ final class CommandBarService: ObservableObject {
     /// while SwiftUI gets around to its focus.
     @discardableResult
     private func focusField(in window: NSWindow) -> Bool {
-        if let editor = window.firstResponder as? NSTextView, editor.isFieldEditor { return true }
+        if let editor = window.firstResponder as? NSTextView, editor.isFieldEditor {
+            selectRememberedQuery(in: editor)
+            return true
+        }
         window.contentView?.layoutSubtreeIfNeeded()
-        guard let field = Self.editableField(in: window.contentView) else { return false }
-        return window.makeFirstResponder(field)
+        guard let field = Self.editableField(in: window.contentView),
+              window.makeFirstResponder(field) else { return false }
+        if let editor = window.firstResponder as? NSTextView { selectRememberedQuery(in: editor) }
+        return true
+    }
+
+    /// Selects the text an opening put back, once, and only while the field
+    /// shows exactly that text, so a later focus never selects what was typed.
+    private func selectRememberedQuery(in editor: NSTextView) {
+        guard let text = rememberedQueryToSelect, query == text, editor.string == text else { return }
+        rememberedQueryToSelect = nil
+        editor.setSelectedRange(NSRange(location: 0, length: (text as NSString).length))
     }
 
     private static func editableField(in view: NSView?) -> NSTextField? {
@@ -670,6 +699,10 @@ final class CommandBarService: ObservableObject {
     }
 
     func hide() {
+        // A second hide (a link opened after its row closed the bar) must not
+        // overwrite what the first one remembered, and the emoji grid's own
+        // filter is not a search to bring back.
+        let wasShown = isVisible
         pendingPaste?.cancel()
         pasteTarget = nil
         savedHistoryCount = nil
@@ -688,6 +721,10 @@ final class CommandBarService: ObservableObject {
         // Closing while listening for a combination must give every global key
         // back, or the whole app would go quiet until the next relaunch.
         if case .capturingShortcut = mode { endCapturingShortcut() }
+        // Only a search is remembered: text typed for an argument or another
+        // mode belongs to that row and must not come back as a search.
+        let typed = mode == .search ? query : ""
+        rememberedQueryToSelect = nil
         // Without the tap the monitors own the fallback debts; with the panel
         // gone they stop seeing events, so the debts would only swallow
         // fresh presses of keys the keyboard no longer holds. (A physical
@@ -737,7 +774,7 @@ final class CommandBarService: ObservableObject {
         // What was typed is remembered for the next opening, where the first
         // keystroke replaces it. It never reaches disk: the promise is that
         // nothing typed here is saved, and memory is not saving.
-        lastQuery = query
+        if wasShown, activeCategory != .emoji { lastQuery = typed }
         query = ""
         presentationLifecycle.hide()
         clearIndex()
@@ -909,7 +946,8 @@ final class CommandBarService: ObservableObject {
         case .invalid: return strings.shortcutInvalid
         case .occupied(let owner):
             return String(format: strings.shortcutConflictFormat,
-                          entryTitle(forStableKey: owner) ?? text.namedTitle)
+                          entryTitle(forStableKey: owner)
+                            ?? CommandBarRowShortcuts.unlistedAppTitle(owner) ?? text.namedTitle)
         case .full: return String(format: text.rowShortcutsLimitFormat, CommandBarRowShortcuts.limit)
         case nil: break
         }
@@ -1233,7 +1271,12 @@ final class CommandBarService: ObservableObject {
     }
 
     func isEnabled(_ source: CommandBarSource) -> Bool {
-        source.isAlwaysOn || !disabledCache.contains(source)
+        !disabledCache.contains(source)
+    }
+
+    private func isOffered(_ entry: CommandBarEntry, source: CommandBarSource) -> Bool {
+        CommandBarPreferences.isOffered(source, stableKey: entry.stableKey, disabled: disabledCache,
+                                        pinned: pinCache, named: aliasCache)
     }
 
     /// What the person pinned and what they bound, kept in memory. Both are
@@ -1597,6 +1640,9 @@ final class CommandBarService: ObservableObject {
     }
 
     private func refreshResults() {
+        // Every change of the field lands here, so any edit, even one back to
+        // the same text, ends the restored search's quiet.
+        if restoredQuery != query { restoredQuery = nil }
         guard !isTearingDown else { return }
         if searchedClipboardHistory != nil,
            !isEnabled(.clipboard) || mode != .search || (activeCategory != nil && activeCategory != .clipboard) {
@@ -1723,6 +1769,7 @@ final class CommandBarService: ObservableObject {
         guard !text.isEmpty else { return false }
         return catalog.contains { entry in
             entry.numericRange != nil
+                && isOffered(entry, source: CommandBarPreferences.source(ofRowID: entry.id))
                 && CommandBarSearch.matches(title: entry.title,
                                             keywords: entry.keywords,
                                             query: text)
@@ -1733,7 +1780,7 @@ final class CommandBarService: ObservableObject {
         let bar = FeatureStrings.commandBar(L10n.shared.language)
         let hidden = hiddenCache
         func allowed(_ entry: CommandBarEntry) -> Bool {
-            isEnabled(CommandBarPreferences.source(ofRowID: entry.id))
+            isOffered(entry, source: CommandBarPreferences.source(ofRowID: entry.id))
         }
         var rows: [CommandBarEntry] = []
         var titles: [Int: String] = [:]
@@ -1974,7 +2021,9 @@ final class CommandBarService: ObservableObject {
         let answer = CommandBarCatalog.answerEntry(for: trimmed, bar: bar, enabled: isEnabled(.calculator))
         // A web address typed into the bar is opened, not searched: the row
         // leads so Return opens it at once, the way a sum's answer does.
+        // It is one of the app's own actions, so the actions switch covers it.
         let openURL = CommandBarCatalog.openURLEntry(for: trimmed, bar: bar)
+            .flatMap { isOffered($0, source: .actions) ? $0 : nil }
 
         // A saved script answers the same way a sum does, once it has run:
         // the row leads, and Return copies what it printed. Same as any
@@ -1993,7 +2042,7 @@ final class CommandBarService: ObservableObject {
                 scriptRunner.cancelPending()
                 scriptAnswer = CommandBarCatalog.scriptAnswerEntry(link: scriptMatch.link,
                                                                    result: result, bar: bar)
-            } else {
+            } else if restoredQuery == nil {
                 scriptRunner.schedule(link: scriptMatch.link, argument: scriptMatch.argument)
             }
         } else {
@@ -2078,7 +2127,7 @@ final class CommandBarService: ObservableObject {
         sources.reserveCapacity(pool.count)
         for entry in pool where !hidden.contains(entry.stableKey) {
             let source = CommandBarPreferences.source(ofRowID: entry.id)
-            guard isEnabled(source) else { continue }
+            guard isOffered(entry, source: source) else { continue }
             kept.append(entry)
             sources.append(source)
         }
@@ -3637,7 +3686,7 @@ final class CommandBarService: ObservableObject {
                                     styleMask: [.borderless, .nonactivatingPanel],
                                     backing: .buffered,
                                     defer: false)
-        panel.title = "Vorssaint"
+        panel.title = "Noctier"
         panel.isReleasedWhenClosed = false
         panel.isMovableByWindowBackground = false
         panel.hidesOnDeactivate = false

@@ -211,6 +211,12 @@ final class SmoothScrollService: ObservableObject {
               sourceProcessID != Self.ownProcessID else {
             return Unmanaged.passUnretained(event)
         }
+        // A Dock stack grid wheel was already turned, capped and sped up at
+        // the HID stage. It reaches the grid from there, so leave this copy
+        // for the annotated inverter to ignore rather than glide it again.
+        guard !DockGridWheelLedger.shared.contains(event) else {
+            return Unmanaged.passUnretained(event)
+        }
         // A stepped capture-loupe notch is a discrete command, so it must
         // reach the overlay now rather than being expanded into a delayed
         // glide. The opposite (fast) loupe mode intentionally keeps that
@@ -403,6 +409,11 @@ final class SmoothScrollService: ObservableObject {
             return Unmanaged.passUnretained(event)
         }
 
+        // The replay copies this event's metadata, so a flipped glide has to
+        // say so the way the inverter's own events do.
+        if (abs(horizontal) > abs(vertical) ? invertHorizontal : invertVertical) < 0 {
+            ScrollWheelSupport.toggleDirectionInverted(template)
+        }
         let retargeted = targetLatch.update(.init(
             point: event.location, processID: processID, windowNumber: windowNumber))
         targetEvent = template

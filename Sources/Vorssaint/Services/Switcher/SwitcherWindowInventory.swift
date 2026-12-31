@@ -90,8 +90,8 @@ final class SwitcherWindowInventory {
     private var terminatedDuringRefresh: Set<pid_t> = []
     private let lifetimeLock = NSLock()
     private var lifetime: UUID?
-    private let queue = DispatchQueue(label: "com.vorssaint.switcher.inventory", qos: .userInitiated)
-    private let discoveryQueue = DispatchQueue(label: "com.vorssaint.switcher.discovery", qos: .utility)
+    private let queue = DispatchQueue(label: "com.noctier.switcher.inventory", qos: .userInitiated)
+    private let discoveryQueue = DispatchQueue(label: "com.noctier.switcher.discovery", qos: .utility)
     private let titles = SwitcherWindowTitles()
     private var titleBursts: [CGWindowID: TitleBurst] = [:]
     private var sessionActive = false

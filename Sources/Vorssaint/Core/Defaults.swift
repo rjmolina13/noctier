@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Vorssaint
 
+import AppKit
 import CoreGraphics
 import Carbon.HIToolbox
 import Foundation
@@ -25,6 +26,7 @@ enum DefaultsKey {
     static let defaultDuration = "defaultDurationMinutes" // 0 = indefinite
     static let batteryLimit = "batteryLimitPercent"       // 0 = never
     static let keepAwakeAutoStart = "keepAwakeAutoStart"  // start Keep Awake when the app launches
+    static let keepAwakeWaitForAgents = "keepAwakeWaitForAgents" // hold Keep Awake while AI agents are running
     static let keepAwakeRightClickToggle = "keepAwakeRightClickToggle"
     static let keepAwakeAllowDisplaySleep = "keepAwakeAllowDisplaySleep"
     static let keepAwakeExternalDisplay = "keepAwakeExternalDisplay"
@@ -190,6 +192,7 @@ enum DefaultsKey {
     static let preferredInputDevice = "preferredInputDevice" // audio input device UID
     static let finderCutPasteEnabled = "finderCutPasteEnabled"
     static let finderCutPasteShowHUD = "finderCutPasteShowHUD"
+    static let finderCutPasteHUDPositionOffset = "finderCutPasteHUDPositionOffset" // "dx,dy" from the default top-center spot
     static let finderRenameEnabled = "finderRenameEnabled"
     static let finderRenameShortcut = "finderRenameShortcut"
     static let finderNewFileEnabled = "finderNewFileEnabled"
@@ -260,6 +263,11 @@ enum DefaultsKey {
     // write-only paths: two extra reads on a bus paced in tens of
     // milliseconds are not worth repeating on every scan.
     static let displayAudioSilentPaths = "displayAudioSilentPaths"
+    // Per-monitor connection paths whose 0x8D mute control stayed muted after
+    // an accepted unmute while volume writes verified. Remembered across
+    // launches so startup shows the real volume instead of a stuck mute;
+    // cleared automatically if 0x8D ever reports unmuted.
+    static let displayAudioIgnoredMutePaths = "displayAudioIgnoredMutePaths"
     // Set once the paths cached before paired discovery requests have been
     // dropped, so a monitor written off then is classified again exactly once.
     static let brightnessDDCWriteOnlyPathsRechecked = "brightnessDDCWriteOnlyPathsRechecked"
@@ -348,6 +356,7 @@ enum DefaultsKey {
     static let keyboardDebounceKeyWindows = "keyboardDebounceKeyWindows" // comma-separated keyCode:ms
     static let panelUtilityCleaning = "panelUtilityCleaning"
     static let cleaningModeKeepScreenVisible = "cleaningModeKeepScreenVisible"
+    static let cleaningModeBuiltInOnly = "cleaningModeBuiltInOnly"
     static let panelUtilityURLCleaner = "panelUtilityURLCleaner"
     static let panelUtilityUninstaller = "panelUtilityUninstaller"
     static let uninstallerCommandBarEnabled = "uninstallerCommandBarEnabled"
@@ -440,7 +449,23 @@ enum DefaultsKey {
     static let menuBarPower = "menuBarPower"
     static let menuBarFanSpeed = "menuBarFanSpeed"
     static let menuBarPreset = "menuBarPreset"           // dense
-    static let menuBarMetricSpacing = "menuBarMetricSpacing" // standard | compact
+    static let menuBarMetricSpacing = "menuBarMetricSpacing" // standard | compact | custom
+    static let menuBarCustomSpacing = "menuBarCustomSpacing" // point gap (0...20) when spacing is custom
+    static let menuBarDynamicSpacing = "menuBarDynamicSpacing" // size each metric block to its current width without reserving 3-digit padding
+    static let menuBarCustomIconSpacing = "menuBarCustomIconSpacing" // custom gap between Vorssaint icon and menu bar stats
+    static let menuBarIconSpacing = "menuBarIconSpacing" // point gap (0...20) after the Vorssaint menu bar icon
+    static let menuBarVerticalOffsetAuto = "menuBarVerticalOffsetAuto" // true = auto optical centering on menu bar midline
+    static let menuBarVerticalOffset = "menuBarVerticalOffset" // -4.0...4.0 pt vertical shift for monitor metric blocks
+    static let menuBarFontFamily = "menuBarFontFamily" // value font: auto | system | monospaced | rounded | condensed | serif | helveticaNeue | avenirNext | menlo
+    static let menuBarFontWeight = "menuBarFontWeight" // value font style: auto | ultraLight | light | regular | medium | semibold | bold
+    static let menuBarValueFontSize = "menuBarValueFontSize" // 0 = auto, or 8.0...15.0 pt
+    static let menuBarLabelFontFamily = "menuBarLabelFontFamily" // label font: auto | system | monospaced | rounded | condensed | serif | helveticaNeue | avenirNext | menlo
+    static let menuBarLabelFontWeight = "menuBarLabelFontWeight" // label font style: auto | ultraLight | light | regular | medium | semibold | bold
+    static let menuBarLabelFontSize = "menuBarLabelFontSize" // 0 = auto, or 5.0...10.0 pt
+    static let menuBarLabelValueSpacingAuto = "menuBarLabelValueSpacingAuto" // true = dynamic/auto spacing between label and value
+    static let menuBarLabelValueSpacing = "menuBarLabelValueSpacing" // -4.0...4.0 pt manual spacing between label and value
+    static let menuBarCustomStats = "menuBarCustomStats" // iStat-style custom stats strip
+    static let menuBarElementConfigs = "menuBarElementConfigs" // JSON map of per-element style/label/divider/gap overrides
     static let menuBarMetricAppearance = "menuBarMetricAppearance" // values | bars
     static let menuBarUsageBarNormalColor = "menuBarUsageBarNormalColor" // #RRGGBB
     static let menuBarUsageBarElevatedColor = "menuBarUsageBarElevatedColor" // #RRGGBB
@@ -465,10 +490,14 @@ enum DefaultsKey {
     static let monitorShowNetwork = "monitorShowNetwork"
     static let monitorShowDisk = "monitorShowDisk"
     static let monitorShowPower = "monitorShowPower"
+    static let monitorShowAgents = "monitorShowAgents"
     static let monitorShowMixer = "monitorShowMixer"
     static let panelShowFanControl = "panelShowFanControl"
     static let fanControlMode = "fanControlMode"
     static let fanControlCoolingLevel = "fanControlCoolingLevel"
+    static let fanControlCurveHysteresis = "fanControlCurveHysteresis"
+    static let fanControlCurveDownshiftDelay = "fanControlCurveDownshiftDelay"
+    static let fanControlCurveOffset = "fanControlCurveOffset"
     static let fanControlCurves = "fanControlCurves"
     // Re-apply the last manual speed or curve when the app opens and after wake.
     static let fanControlResume = "fanControlResume"
@@ -761,6 +790,7 @@ enum DefaultsKey {
     static let screenshotLoupeDefaultZoom = "screenshotLoupeDefaultZoom"
     static let screenshotLoupeLastZoom = "screenshotLoupeLastZoom"
     static let screenshotLoupeSteppedZoomByDefault = "screenshotLoupeSteppedZoomByDefault"
+    static let screenshotEditorWheelZoom = "screenshotEditorWheelZoom"
     static let screenshotDownscale = "screenshotDownscale"
     static let screenshotDelay = "screenshotDelay"
     static let screenshotLastTool = "screenshotLastTool"
@@ -966,6 +996,14 @@ enum DefaultsKey {
     static let notchAgentsOpenCode = "notchAgentsOpenCode"
     static let notchAgentsCopilot = "notchAgentsCopilot"
     static let notchAgentsCursor = "notchAgentsCursor"
+    static let notchAgentsAntigravity = "notchAgentsAntigravity"
+    static let notchAgentsGemini = "notchAgentsGemini"
+    static let notchAgentsAntigravityHooks = "notchAgentsAntigravityHooks"
+    static let notchAgentsAntigravityApprovals = "notchAgentsAntigravityApprovals"
+    static let notchAgentsAntigravityQuestionAlert = "notchAgentsAntigravityQuestionAlert"
+    static let notchAgentsAntigravityStatusLine = "notchAgentsAntigravityStatusLine"
+    static let notchAgentsAntigravityLiveDiffs = "notchAgentsAntigravityLiveDiffs"
+    static let notchAgentsAntigravityQuotaPolling = "notchAgentsAntigravityQuotaPolling"
     static let notchAgentsCardOrder = "notchAgentsCardOrder"
     static let notchAgentsHiddenCards = "notchAgentsHiddenCards"
     static let notchAgentsPeriod = "notchAgentsPeriod"
@@ -979,6 +1017,61 @@ enum DefaultsKey {
     static let notchAgentsLimitThreshold = "notchAgentsLimitThreshold"
     static let notchAgentsDailyBudget = "notchAgentsDailyBudget"
     static let notchAgentsPriceUpdates = "notchAgentsPriceUpdates"
+    // Menu bar tray (hybrid divider + macOS 27 full organizer + Floating Ice Bar + system spacing)
+    static let menuBarTrayEnabled = "menuBarTrayEnabled"
+    static let menuBarTrayEngineMode = "menuBarTrayEngineMode"
+    static let menuBarTrayUseIceBar = "menuBarTrayUseIceBar"
+    static let menuBarTrayIceBarLocation = "menuBarTrayIceBarLocation"
+    static let menuBarTrayIceBarLiveCapture = "menuBarTrayIceBarLiveCapture"
+    static let menuBarTrayIceBarMonochrome = "menuBarTrayIceBarMonochrome"
+    static let menuBarTrayShowOnClick = "menuBarTrayShowOnClick"
+    static let menuBarTrayShowOnHover = "menuBarTrayShowOnHover"
+    static let menuBarTrayHoverDelay = "menuBarTrayHoverDelay"
+    static let menuBarTrayShowOnScroll = "menuBarTrayShowOnScroll"
+    static let menuBarTrayShowOnDoubleClick = "menuBarTrayShowOnDoubleClick"
+    static let menuBarTrayAutoRehide = "menuBarTrayAutoRehide"
+    static let menuBarTrayAutoRehideDelay = "menuBarTrayAutoRehideDelay"
+    static let menuBarTrayRehideOnClickOutside = "menuBarTrayRehideOnClickOutside"
+    static let menuBarTrayRehideOnAppSwitch = "menuBarTrayRehideOnAppSwitch"
+    static let menuBarTrayHaptics = "menuBarTrayHaptics"
+    static let menuBarTrayAlwaysHiddenEnabled = "menuBarTrayAlwaysHiddenEnabled"
+    static let menuBarTrayToggleStyle = "menuBarTrayToggleStyle"
+    static let menuBarTrayCustomSymbol = "menuBarTrayCustomSymbol"
+    static let menuBarTrayCustomImagePath = "menuBarTrayCustomImagePath"
+    static let menuBarTraySectionAssignments = "menuBarTraySectionAssignments"
+    static let menuBarTrayItemOrder = "menuBarTrayItemOrder"
+    static let menuBarTrayToggleShortcut = "menuBarTrayToggleShortcut"
+    static let menuBarTraySearchShortcut = "menuBarTraySearchShortcut"
+    static let menuBarTraySystemSpacing = "menuBarTraySystemSpacing"
+    static let menuBarTraySystemSelectionPadding = "menuBarTraySystemSelectionPadding"
+    static let menuBarTraySpacingRefreshSystemIcons = "menuBarTraySpacingRefreshSystemIcons"
+    static let menuBarTraySpacingRelaunchApps = "menuBarTraySpacingRelaunchApps"
+    // Menu bar tray automation rules (Wave C1)
+    static let menuBarTrayAutoExpandWideDisplay = "menuBarTrayAutoExpandWideDisplay"
+    static let menuBarTrayWideDisplayMinWidth = "menuBarTrayWideDisplayMinWidth"
+    static let menuBarTrayAutoIceBarOnNotch = "menuBarTrayAutoIceBarOnNotch"
+    static let menuBarTrayPerDisplayProfilesEnabled = "menuBarTrayPerDisplayProfilesEnabled"
+    static let menuBarTrayPerDisplayProfilesJSON = "menuBarTrayPerDisplayProfilesJSON"
+    static let menuBarTraySuppressInFullscreen = "menuBarTraySuppressInFullscreen"
+    static let menuBarTrayExpandOnBattery = "menuBarTrayExpandOnBattery"
+    static let menuBarTrayHideOnFocusDND = "menuBarTrayHideOnFocusDND"
+    static let menuBarTrayAppRulesJSON = "menuBarTrayAppRulesJSON"
+    // Menu bar tray appearance overlay & screen bottom corners (Wave C2)
+    static let menuBarTrayAppearanceEnabled = "menuBarTrayAppearanceEnabled"
+    static let menuBarTrayAppearanceTintEnabled = "menuBarTrayAppearanceTintEnabled"
+    static let menuBarTrayAppearanceTintKind = "menuBarTrayAppearanceTintKind"
+    static let menuBarTrayAppearanceTintHex = "menuBarTrayAppearanceTintHex"
+    static let menuBarTrayAppearanceTintEndHex = "menuBarTrayAppearanceTintEndHex"
+    static let menuBarTrayAppearanceTintOpacity = "menuBarTrayAppearanceTintOpacity"
+    static let menuBarTrayAppearanceBorderEnabled = "menuBarTrayAppearanceBorderEnabled"
+    static let menuBarTrayAppearanceBorderHex = "menuBarTrayAppearanceBorderHex"
+    static let menuBarTrayAppearanceBorderWidth = "menuBarTrayAppearanceBorderWidth"
+    static let menuBarTrayAppearanceShadowEnabled = "menuBarTrayAppearanceShadowEnabled"
+    static let menuBarTrayAppearanceShape = "menuBarTrayAppearanceShape"
+    static let menuBarTrayAppearanceCornerRadius = "menuBarTrayAppearanceCornerRadius"
+    static let menuBarTrayAppearanceScreenCorners = "menuBarTrayAppearanceScreenCorners"
+    static let menuBarTrayAppearanceScreenCornerRadius = "menuBarTrayAppearanceScreenCornerRadius"
+    static let menuBarTrayAppearanceRightClickToggle = "menuBarTrayAppearanceRightClickToggle"
     static let notchEnabled = "notchEnabled"
     static let notchDisplay = "notchDisplay"
     // How the island looks on a display without a camera housing.
@@ -1166,6 +1259,21 @@ enum KeepAwakeIconTint: String, CaseIterable, Identifiable {
         case .none: return strings.keepAwakeIconTintNone
         }
     }
+
+    /// The colour of the active icon, shared by the menu bar item and the
+    /// closed island's strip so one session never shows two colours.
+    /// `nil` leaves the menu bar icon a template, which the system draws in
+    /// the bar's own colour; the island then keeps its yellow.
+    var nsColor: NSColor? {
+        switch self {
+        case .orange: return .systemOrange
+        case .green: return .systemGreen
+        case .blue: return .systemBlue
+        case .purple: return .systemPurple
+        case .pink: return .systemPink
+        case .none: return nil
+        }
+    }
 }
 
 enum KeepAwakeActiveIcon: String, CaseIterable, Identifiable {
@@ -1263,7 +1371,7 @@ enum Defaults {
     static let defaultMouseClickDebounceWindowMs = 25
     static let allowedMouseClickDebounceWindowRange = 5...100
     static let allowedMenuBarPresets = ["dense"]
-    static let allowedMenuBarMetricSpacings = ["standard", "compact"]
+    static let allowedMenuBarMetricSpacings = ["standard", "compact", "custom"]
     static let allowedMenuBarMetricAppearances = ["values", "bars"]
     static let defaultMenuBarMetricOrder = [
         "cpu", "cpuTemperature",
@@ -1293,6 +1401,7 @@ enum Defaults {
         DefaultsKey.defaultDuration: 0,
         DefaultsKey.batteryLimit: 10,
         DefaultsKey.keepAwakeAutoStart: false,
+        DefaultsKey.keepAwakeWaitForAgents: false,
         DefaultsKey.keepAwakeRightClickToggle: false,
         DefaultsKey.keepAwakeAllowDisplaySleep: false,
         DefaultsKey.keepAwakeExternalDisplay: false,
@@ -1588,6 +1697,14 @@ enum Defaults {
         DefaultsKey.notchAgentsOpenCode: true,
         DefaultsKey.notchAgentsCopilot: true,
         DefaultsKey.notchAgentsCursor: true,
+        DefaultsKey.notchAgentsAntigravity: true,
+        DefaultsKey.notchAgentsGemini: true,
+        DefaultsKey.notchAgentsAntigravityHooks: false,
+        DefaultsKey.notchAgentsAntigravityApprovals: false,
+        DefaultsKey.notchAgentsAntigravityQuestionAlert: true,
+        DefaultsKey.notchAgentsAntigravityStatusLine: false,
+        DefaultsKey.notchAgentsAntigravityLiveDiffs: false,
+        DefaultsKey.notchAgentsAntigravityQuotaPolling: true,
         DefaultsKey.notchAgentsCardOrder: "",
         DefaultsKey.notchAgentsHiddenCards: "",
         DefaultsKey.notchAgentsPeriod: AgentPeriod.today.rawValue,
@@ -1601,6 +1718,58 @@ enum Defaults {
         DefaultsKey.notchAgentsLimitThreshold: NotchAgentSupport.defaultLimitThreshold,
         DefaultsKey.notchAgentsDailyBudget: 0.0,
         DefaultsKey.notchAgentsPriceUpdates: true,
+        DefaultsKey.menuBarTrayEnabled: false,
+        DefaultsKey.menuBarTrayEngineMode: "auto",
+        DefaultsKey.menuBarTrayUseIceBar: true,
+        DefaultsKey.menuBarTrayIceBarLocation: "dynamic",
+        DefaultsKey.menuBarTrayIceBarLiveCapture: false,
+        DefaultsKey.menuBarTrayIceBarMonochrome: false,
+        DefaultsKey.menuBarTrayShowOnClick: true,
+        DefaultsKey.menuBarTrayShowOnHover: false,
+        DefaultsKey.menuBarTrayHoverDelay: 0.25,
+        DefaultsKey.menuBarTrayShowOnScroll: false,
+        DefaultsKey.menuBarTrayShowOnDoubleClick: false,
+        DefaultsKey.menuBarTrayAutoRehide: true,
+        DefaultsKey.menuBarTrayAutoRehideDelay: 15.0,
+        DefaultsKey.menuBarTrayRehideOnClickOutside: true,
+        DefaultsKey.menuBarTrayRehideOnAppSwitch: false,
+        DefaultsKey.menuBarTrayHaptics: true,
+        DefaultsKey.menuBarTrayAlwaysHiddenEnabled: false,
+        DefaultsKey.menuBarTrayToggleStyle: "chevron",
+        DefaultsKey.menuBarTrayCustomSymbol: "chevron.left",
+        DefaultsKey.menuBarTrayCustomImagePath: "",
+        DefaultsKey.menuBarTraySectionAssignments: "",
+        DefaultsKey.menuBarTrayItemOrder: "",
+        DefaultsKey.menuBarTrayToggleShortcut: GlobalShortcut.menuBarTrayToggleDefault.storageValue,
+        DefaultsKey.menuBarTraySearchShortcut: GlobalShortcut.menuBarTraySearchDefault.storageValue,
+        DefaultsKey.menuBarTraySystemSpacing: -1,
+        DefaultsKey.menuBarTraySystemSelectionPadding: -1,
+        DefaultsKey.menuBarTraySpacingRefreshSystemIcons: true,
+        DefaultsKey.menuBarTraySpacingRelaunchApps: true,
+        DefaultsKey.menuBarTrayAutoExpandWideDisplay: false,
+        DefaultsKey.menuBarTrayWideDisplayMinWidth: 1920.0,
+        DefaultsKey.menuBarTrayAutoIceBarOnNotch: true,
+        DefaultsKey.menuBarTrayPerDisplayProfilesEnabled: false,
+        DefaultsKey.menuBarTrayPerDisplayProfilesJSON: "",
+        DefaultsKey.menuBarTraySuppressInFullscreen: true,
+        DefaultsKey.menuBarTrayExpandOnBattery: false,
+        DefaultsKey.menuBarTrayHideOnFocusDND: false,
+        DefaultsKey.menuBarTrayAppRulesJSON: "",
+        DefaultsKey.menuBarTrayAppearanceEnabled: false,
+        DefaultsKey.menuBarTrayAppearanceTintEnabled: false,
+        DefaultsKey.menuBarTrayAppearanceTintKind: "solid",
+        DefaultsKey.menuBarTrayAppearanceTintHex: "#1C1C1E",
+        DefaultsKey.menuBarTrayAppearanceTintEndHex: "#2C2C2E",
+        DefaultsKey.menuBarTrayAppearanceTintOpacity: 0.35,
+        DefaultsKey.menuBarTrayAppearanceBorderEnabled: false,
+        DefaultsKey.menuBarTrayAppearanceBorderHex: "#FFFFFF",
+        DefaultsKey.menuBarTrayAppearanceBorderWidth: 1.0,
+        DefaultsKey.menuBarTrayAppearanceShadowEnabled: false,
+        DefaultsKey.menuBarTrayAppearanceShape: "none",
+        DefaultsKey.menuBarTrayAppearanceCornerRadius: 10.0,
+        DefaultsKey.menuBarTrayAppearanceScreenCorners: false,
+        DefaultsKey.menuBarTrayAppearanceScreenCornerRadius: 12.0,
+        DefaultsKey.menuBarTrayAppearanceRightClickToggle: false,
         DefaultsKey.notchLyricsEnabled: true,
         DefaultsKey.notchLyricsOnline: false,
         DefaultsKey.notchBrowserCovers: false,
@@ -1678,6 +1847,7 @@ enum Defaults {
         DefaultsKey.keyboardDebounceKeyWindows: "",
         DefaultsKey.panelUtilityCleaning: true,
         DefaultsKey.cleaningModeKeepScreenVisible: false,
+        DefaultsKey.cleaningModeBuiltInOnly: false,
         DefaultsKey.panelUtilityURLCleaner: true,
         DefaultsKey.panelUtilityUninstaller: true,
         DefaultsKey.uninstallerCommandBarEnabled: false,
@@ -1763,6 +1933,22 @@ enum Defaults {
         DefaultsKey.menuBarFanSpeed: false,
         DefaultsKey.menuBarPreset: "dense",
         DefaultsKey.menuBarMetricSpacing: "compact",  // owner's call: compact by default in 3.1.8
+        DefaultsKey.menuBarCustomSpacing: 6.0,
+        DefaultsKey.menuBarDynamicSpacing: false,
+        DefaultsKey.menuBarCustomIconSpacing: false,
+        DefaultsKey.menuBarIconSpacing: 4.0,
+        DefaultsKey.menuBarVerticalOffsetAuto: true,
+        DefaultsKey.menuBarVerticalOffset: 0.0,
+        DefaultsKey.menuBarFontFamily: "auto",
+        DefaultsKey.menuBarFontWeight: "auto",
+        DefaultsKey.menuBarValueFontSize: 0.0,
+        DefaultsKey.menuBarLabelFontFamily: "auto",
+        DefaultsKey.menuBarLabelFontWeight: "auto",
+        DefaultsKey.menuBarLabelFontSize: 0.0,
+        DefaultsKey.menuBarLabelValueSpacingAuto: true,
+        DefaultsKey.menuBarLabelValueSpacing: 0.0,
+        DefaultsKey.menuBarCustomStats: false,
+        DefaultsKey.menuBarElementConfigs: "{}",
         DefaultsKey.menuBarMetricAppearance: "values",
         DefaultsKey.menuBarUsageBarNormalColor: "#64D2FF",
         DefaultsKey.menuBarUsageBarElevatedColor: "#FFD60A",
@@ -1790,10 +1976,14 @@ enum Defaults {
         DefaultsKey.monitorShowNetwork: true,
         DefaultsKey.monitorShowDisk: true,
         DefaultsKey.monitorShowPower: true,
+        DefaultsKey.monitorShowAgents: true,
         DefaultsKey.monitorShowMixer: true,
         DefaultsKey.panelShowFanControl: true,
         DefaultsKey.fanControlMode: FanControlMode.system.rawValue,
         DefaultsKey.fanControlCoolingLevel: FanControlPolicy.defaultCoolingLevel,
+        DefaultsKey.fanControlCurveHysteresis: FanControlCurveTuning.standard.hysteresisCelsius,
+        DefaultsKey.fanControlCurveDownshiftDelay: FanControlCurveTuning.standard.downshiftDelaySeconds,
+        DefaultsKey.fanControlCurveOffset: FanControlCurveTuning.standard.coolingOffset,
         DefaultsKey.fanControlCurves: FanControlConfiguration.defaultCurvesStorage,
         DefaultsKey.fanControlResume: false,
         DefaultsKey.fanControlResumeConfiguration: "",
@@ -1909,6 +2099,7 @@ enum Defaults {
         DefaultsKey.clipboardAutoClearOnDisplaySleep: false,
         DefaultsKey.clipboardAutoClearOnScreenLock: false,
         DefaultsKey.finderCutPasteShowHUD: true,
+        DefaultsKey.finderCutPasteHUDPositionOffset: "",
         DefaultsKey.finderPasteImageAsFile: false,
         DefaultsKey.windowPreviewExcludedApps: [String](),
         DefaultsKey.switcherPreviewExcludedApps: [String](),
@@ -2035,6 +2226,7 @@ enum Defaults {
         DefaultsKey.screenshotLoupeDefaultZoom: 1.0,
         DefaultsKey.screenshotLoupeLastZoom: 1.0,
         DefaultsKey.screenshotLoupeSteppedZoomByDefault: false,
+        DefaultsKey.screenshotEditorWheelZoom: false,
         DefaultsKey.screenshotDownscale: false,
         DefaultsKey.screenshotDelay: 0,
         DefaultsKey.screenshotLastTool: "arrow",
@@ -2709,6 +2901,12 @@ enum Defaults {
     static func sanitizedMenuBarMetricSpacing(_ spacing: String) -> String {
         // Corrupt values fall back to the registered default (compact).
         allowedMenuBarMetricSpacings.contains(spacing) ? spacing : "compact"
+    }
+
+    static func sanitizedMenuBarCustomSpacing(_ spacing: Double) -> Double {
+        guard spacing.isFinite else { return 6.0 }
+        let clamped = min(20.0, max(0.0, spacing))
+        return (clamped * 2).rounded() / 2
     }
 
     static func sanitizedMenuBarMetricAppearance(_ appearance: String) -> String {

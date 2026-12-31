@@ -10,6 +10,7 @@ import Combine
 /// IDs without posting input or changing desktop focus.
 enum SwitcherHoverSelectionTests {
     typealias NSEvent = Pointer
+    typealias NSRunningApplication = Workspace.App
     typealias NSWorkspace = Workspace
     typealias DispatchQueue = Queue
     typealias WindowActivator = Activator
@@ -162,9 +163,14 @@ enum SwitcherHoverSelectionTests {
     enum Activator {
         static var activated: [String] = []
         static var onActivation: ((SwitcherItem) -> Void)?
+        static var focusedAppPID: pid_t?
         static var lastHandoffSourcePID: pid_t?
+        static var lastSourcePID: pid_t?
         static var lastSourceWindowID: CGWindowID?
         static var closed: [(item: SwitcherItem, completion: (Bool) -> Void)] = []
+        static func focusedApplicationPID(matching app: Workspace.App) -> pid_t? {
+            focusedAppPID
+        }
         static func focusedWindowID(for pid: pid_t) -> CGWindowID? {
             FrontAppEnumerator.WindowActivator.focusedWindowID(for: pid)
         }
@@ -174,6 +180,7 @@ enum SwitcherHoverSelectionTests {
                              windowServerSnapshot: Any? = nil) {
             activated.append(item.id)
             lastHandoffSourcePID = handoffSourcePID
+            lastSourcePID = sourcePID
             lastSourceWindowID = sourceWindowID
             onActivation?(item)
         }
@@ -367,6 +374,7 @@ enum SwitcherHoverSelectionTests {
         var pendingShow: DispatchWorkItem?
         var closingItemIDs: Set<String> = []
         var quittingPIDs: Set<pid_t> = []
+        var hiddenByLetterPIDs: Set<pid_t> = []
         var commitPendingForClose = false
         var searchQuery = ""
         var isSearchPinned = false
@@ -400,6 +408,9 @@ enum SwitcherHoverSelectionTests {
         func runProtectedLetterAction(_ action: SwitcherLetterAction, claim: () -> Bool) {
             onLetter(action, claim)
         }
+        func hideSelectedApp(claim: () -> Bool) {
+            onLetter(.hideApp, claim)
+        }
     }
 
     static func run(_ suite: TestSuite) {
@@ -409,6 +420,7 @@ enum SwitcherHoverSelectionTests {
         checkTapRecovery(suite)
         checkCloseDecisions(suite)
         checkPendingWindowSelection(suite)
+        checkForegroundAppWithoutPID(suite)
         checkOpeningOriginAndHiddenApp(suite)
         checkFreshFrontAppWindows(suite)
         checkGlobalWindowOpening(suite)
@@ -450,6 +462,28 @@ enum SwitcherHoverSelectionTests {
         release(disappeared)
         suite.expect(Activator.activated == [heldIDs[2]] && Enumerator.reads == 0,
                      "modifier release skips a vanished selection using remembered state")
+
+        // H hides an app for good: no later commit in the session may show it again (#3699).
+        let hiddenFallback = fresh()
+        let hiddenIDs = hiddenFallback.windows.map(\.id)
+        hiddenFallback.hiddenByLetterPIDs = [hiddenFallback.windows[2].pid]
+        hiddenFallback.windowInventory.removedIDs.insert(hiddenIDs[1])
+        release(hiddenFallback)
+        suite.expect(Activator.activated == [hiddenIDs[3]],
+                     "a vanished selection falls back past an app hidden with H")
+        let hiddenSource = fresh()
+        hiddenSource.sessionSourceContext = SwitcherSourceContext(hiddenSource.windows[0])
+        hiddenSource.hiddenByLetterPIDs = [hiddenSource.windows[0].pid]
+        let hiddenSourceTarget = hiddenSource.windows[1].id
+        release(hiddenSource)
+        suite.expect(Activator.activated == [hiddenSourceTarget] && Activator.lastSourcePID == nil,
+                     "a source hidden with H is not restored when the new window is minimized")
+        let visibleSource = fresh()
+        visibleSource.sessionSourceContext = SwitcherSourceContext(visibleSource.windows[0])
+        let visibleSourcePID = visibleSource.windows[0].pid
+        release(visibleSource)
+        suite.expect(Activator.lastSourcePID == visibleSourcePID,
+                     "a source that was not hidden is still passed on for restoration")
 
         for ignore in [false, true] {
             defaults.set(ignore, forKey: key)
@@ -1045,6 +1079,38 @@ enum SwitcherHoverSelectionTests {
         let warm = press(empty)
         suite.expect(empty.startedGenerations == [warm] && empty.sessionActive,
                      "a new shortcut with a remembered window opens without another inventory notification")
+    }
+
+    private static func checkForegroundAppWithoutPID(_ suite: TestSuite) {
+        let previousApp = Workspace.shared.frontmostApplication
+        let previousFocus = Activator.focusedAppPID
+        let previousActivations = Activator.activated
+        let previousHandoff = Activator.lastHandoffSourcePID
+        let previousSource = Activator.lastSourceWindowID
+        defer {
+            Workspace.shared.frontmostApplication = previousApp
+            Activator.focusedAppPID = previousFocus
+            Activator.activated = previousActivations
+            Activator.lastHandoffSourcePID = previousHandoff
+            Activator.lastSourceWindowID = previousSource
+        }
+
+        let foreground = Inventory.sampleWindows[0]
+        let previous = Inventory.sampleWindows[1]
+        Workspace.shared.frontmostApplication = .init(processIdentifier: -1)
+        Activator.focusedAppPID = foreground.pid
+        let service = Service()
+        service.tap = Tap()
+        service.windowInventory.items = [foreground, previous]
+        _ = press(service)
+
+        let release = CGEvent(source: nil)!
+        release.type = .flagsChanged
+        release.flags = []
+        _ = service.route(type: .flagsChanged, event: release)
+        suite.expect(Activator.activated == previousActivations + [previous.id]
+                     && Activator.lastSourceWindowID == foreground.windowID,
+                     "one shortcut returns to the previous app when only Accessibility reports the foreground PID")
     }
 
     private static func checkOpeningOriginAndHiddenApp(_ suite: TestSuite) {

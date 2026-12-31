@@ -314,18 +314,17 @@ enum SwitcherModelFeatureTests {
         suite.expect(duplicates == [commandTab, commandShiftTab],
             "shared all-windows and Shift combinations register exactly once")
 
-        let registrationCases: [(canStart: Bool, capturing: Bool, takeOver: Bool, secure: Bool, failed: Bool, wanted: Bool)] = [
-            (true, false, true, true, false, true),
-            (true, true, true, true, false, false),
-            (false, false, true, true, false, false),
-            (true, false, false, true, false, false),
-            (true, false, true, false, false, false),
-            (true, false, true, true, true, false),
+        let registrationCases: [(canStart: Bool, capturing: Bool, secure: Bool, failed: Bool, wanted: Bool)] = [
+            (true, false, true, false, true),
+            (true, true, true, false, false),
+            (false, false, true, false, false),
+            (true, false, false, false, false),
+            (true, false, true, true, false),
         ]
         for scenario in registrationCases {
             suite.expect(SwitcherSupport.secureInputHotKeysWanted(
                 canStartSession: scenario.canStart, capturingShortcut: scenario.capturing,
-                takeOverSystemShortcuts: scenario.takeOver, secureInputEnabled: scenario.secure,
+                secureInputEnabled: scenario.secure,
                 registrationFailed: scenario.failed) == scenario.wanted,
                 "Carbon yields during recording, disablement and failed registration, and resumes only when usable")
         }
@@ -1528,6 +1527,34 @@ enum SwitcherModelFeatureTests {
                                                                 canResolveSpaces: false,
                                                                 windowSpacesCount: 0),
                "App Switcher keeps the old behavior when the desktop queries are unavailable")
+        // MARK: Closed windows an app still lists as minimized (issue #512)
+
+        func minimizedClaimIsStale(isOnScreen: Bool = false, isAppHidden: Bool = false,
+                                   orderedIn: Bool?, tag: Bool?) -> Bool {
+            SwitcherSupport.minimizedClaimIsStale(isOnScreen: isOnScreen,
+                                                  isAppHidden: isAppHidden,
+                                                  isOrderedIn: { orderedIn },
+                                                  hasMinimizedTag: { tag })
+        }
+        suite.expect(minimizedClaimIsStale(orderedIn: false, tag: false),
+               "App Switcher drops an off-screen, ordered-out window without the Dock tag that its app lists as minimized")
+        suite.expect(!minimizedClaimIsStale(orderedIn: false, tag: true),
+               "App Switcher keeps a window the window server holds minimized in the Dock")
+        suite.expect(!minimizedClaimIsStale(orderedIn: true, tag: false),
+               "App Switcher keeps a minimized-looking window that is still ordered in")
+        suite.expect(!minimizedClaimIsStale(orderedIn: nil, tag: false)
+               && !minimizedClaimIsStale(orderedIn: false, tag: nil)
+               && !minimizedClaimIsStale(orderedIn: nil, tag: nil),
+               "App Switcher keeps a minimized window when the window server cannot answer")
+        suite.expect(!minimizedClaimIsStale(isOnScreen: true, orderedIn: false, tag: false)
+               && !minimizedClaimIsStale(isAppHidden: true, orderedIn: false, tag: false),
+               "App Switcher keeps visible and hidden-app windows out of the stale minimized check")
+        var askedWindowServer = false
+        _ = SwitcherSupport.minimizedClaimIsStale(isOnScreen: true, isAppHidden: false,
+                                                  isOrderedIn: { askedWindowServer = true; return false },
+                                                  hasMinimizedTag: { askedWindowServer = true; return false })
+        suite.expect(!askedWindowServer,
+               "App Switcher skips the window server questions for a visible surface")
         suite.expect(SwitcherSupport.sessionSourceItem(frontmostPID: 101,
                                                  focusedWindowID: nil,
                                                  items: [embeddedWindow])?.id == embeddedWindow.id,
@@ -2228,7 +2255,7 @@ enum SwitcherModelFeatureTests {
                                                                   DefaultsKey.monitorPwrTemperature,
                                                                   DefaultsKey.monitorSysBattery]),
                "preview appearance and moved battery visibility travel in settings backups")
-        let batteryVisibilitySuite = "com.vorssaint.tests.batteryVisibility.\(UUID().uuidString)"
+        let batteryVisibilitySuite = "com.noctier.tests.batteryVisibility.\(UUID().uuidString)"
         if let batteryVisibilityDefaults = UserDefaults(suiteName: batteryVisibilitySuite) {
             batteryVisibilityDefaults.removePersistentDomain(forName: batteryVisibilitySuite)
             batteryVisibilityDefaults.set(false, forKey: DefaultsKey.monitorSysTemps)
@@ -2560,22 +2587,22 @@ enum SwitcherModelFeatureTests {
                    !SupportUpdateIntroInfo.shouldShow(appVersion: $0, lastSeenVersion: nil)
                },
                "support prompt never leaks into another release or a beta")
-        suite.expect(AppInfo.discordURL.absoluteString == "https://discord.gg/M6BwWH4BJp",
-               "the community action uses the permanent Discord invitation")
-        suite.expect(AppInfo.coffeeURL.absoluteString == "https://buymeacoffee.com/vorssaint",
-               "financial support uses Buy Me a Coffee")
-        suite.expect(AppInfo.socialURL.absoluteString == "https://x.com/vorssaint",
-               "social previews keep the official X profile")
+        suite.expect(AppInfo.discordURL.absoluteString == "https://github.com/rjmolina13/noctier/discussions",
+               "the community action points to Noctier discussions")
+        suite.expect(AppInfo.coffeeURL.absoluteString == "https://github.com/rjmolina13/noctier",
+               "support points to the Noctier repository")
+        suite.expect(AppInfo.socialURL.absoluteString == "https://github.com/rjmolina13/noctier",
+               "social previews point to the Noctier repository")
         // AppInfo.version falls back to "dev" in this bare harness, so read
         // the plist the shipped app will actually carry. The pin is a
         // per-release decision: this check fails on every version bump so the
         // decision above is made consciously, never by omission.
         let releasePlist = NSDictionary(contentsOfFile: "Resources/Info.plist")
         let plistVersion = (releasePlist?["CFBundleShortVersionString"] as? String) ?? ""
-        suite.expect(plistVersion == "3.4.7",
+        suite.expect(plistVersion == "3.4.8-dev.1",
                "bumping the app version requires re-deciding the support prompt pin above")
         let plistBuild = (releasePlist?["CFBundleVersion"] as? String) ?? ""
-        suite.expect(plistBuild == "109",
+        suite.expect(plistBuild == "110",
                "every app version needs its own incremented bundle build")
         suite.expect(UpdateHighlightsInfo.releaseVersion == "3.4.0",
                "the stable release has its own tour marker without changing the installed version")
@@ -2708,6 +2735,13 @@ enum SwitcherModelFeatureTests {
                 && !WindowMaximizerSupport.excludes(bundleIdentifier: nil,
                                                     excludedBundleIdentifiers: ["com.example.game"]),
                "only apps on the exception list keep the native green button")
+        suite.expect(WindowMaximizerSupport.greenButtonAllowsNativeFallback(subrole: "AXZoomButton") == true
+                && WindowMaximizerSupport.greenButtonAllowsNativeFallback(subrole: "AXFullScreenButton") == false,
+               "a green button the app draws itself is recognized, and only a zoom button falls back to the app")
+        suite.expect(WindowMaximizerSupport.greenButtonAllowsNativeFallback(subrole: "AXCloseButton") == nil
+                && WindowMaximizerSupport.greenButtonAllowsNativeFallback(subrole: "AXMinimizeButton") == nil
+                && WindowMaximizerSupport.greenButtonAllowsNativeFallback(subrole: nil) == nil,
+               "the close and minimize buttons, or a button without a subrole, are not taken for the green button")
         let dockRightTarget = CGSize(width: 1871, height: 1049)
         suite.expect(WindowMaximizerSupport.overshoots(CGSize(width: 1920, height: 1049), target: dockRightTarget)
                 && WindowMaximizerSupport.overshoots(CGSize(width: 1873, height: 1049), target: dockRightTarget)
@@ -2859,6 +2893,22 @@ enum SwitcherModelFeatureTests {
                "compact dense spacing joins blocks with a hair space")
         suite.expect(MenuBarSpacingSupport.blockGlue(readableStyle: true, spacing: .compact) == " ",
                "compact readable spacing tightens the double space to a single one")
+        suite.expect(MenuBarSpacingSupport.blockSpacerWidth(readableStyle: false, spacing: .standard) == nil
+                     && MenuBarSpacingSupport.blockSpacerWidth(readableStyle: false, spacing: .compact) == 2.5
+                     && MenuBarSpacingSupport.blockSpacerWidth(readableStyle: true, spacing: .compact) == nil,
+               "only dense compact spacing uses the fixed-width spacer attachment")
+        let compactGlueA = MenuBarSpacingSupport.blockGlueAttributed(readableStyle: false, spacing: .compact)
+        let compactGlueB = MenuBarSpacingSupport.blockGlueAttributed(readableStyle: false, spacing: .compact)
+        let standardGlue = MenuBarSpacingSupport.blockGlueAttributed(readableStyle: false, spacing: .standard)
+        let monospacedFont = NSFont.monospacedSystemFont(ofSize: 11.6, weight: .medium)
+        let styledCompact = NSMutableAttributedString(attributedString: compactGlueA)
+        styledCompact.addAttribute(.font, value: monospacedFont, range: NSRange(location: 0, length: styledCompact.length))
+        let styledStandard = NSMutableAttributedString(attributedString: standardGlue)
+        styledStandard.addAttribute(.font, value: monospacedFont, range: NSRange(location: 0, length: styledStandard.length))
+        suite.expect(styledCompact.size().width < styledStandard.size().width * 0.5,
+               "dense compact spacing stays visibly narrower than standard spacing even under the monospaced status font")
+        suite.expect(MenuBarSpacingSupport.metricTitleMatches(compactGlueA, current: compactGlueB),
+               "compact spacer attachments reuse the cached image so ticks skip redundant writes")
         suite.expect(StatusItemAnchorSupport.anchorDriftX(clickX: 1135, reportedMidX: 1452, buttonWidth: 38) == -317,
                "a click far left of the status item's reported frame re-anchors the panel at the click")
         suite.expect(StatusItemAnchorSupport.anchorDriftX(clickX: 1452, reportedMidX: 1135, buttonWidth: 38) == 317,
@@ -2880,13 +2930,13 @@ enum SwitcherModelFeatureTests {
                "an app the person switched to while the panel was open keeps activation")
         suite.expect(!StatusItemAnchorSupport.shouldReturnActivation(to: 501, ownPID: 900, frontmostPID: 900,
                                                                      ownWindowIsKey: true, closeReason: .escape),
-               "a Vorssaint window that took focus from the panel keeps Vorssaint active")
+               "a Noctier window that took focus from the panel keeps Noctier active")
         suite.expect(!StatusItemAnchorSupport.shouldReturnActivation(to: nil, ownPID: 900, frontmostPID: 900,
                                                                      ownWindowIsKey: false, closeReason: .escape),
-               "a panel opened while Vorssaint was already in front has nothing to hand back")
+               "a panel opened while Noctier was already in front has nothing to hand back")
         suite.expect(!StatusItemAnchorSupport.shouldReturnActivation(to: 900, ownPID: 900, frontmostPID: 900,
                                                                      ownWindowIsKey: false, closeReason: .escape),
-               "Vorssaint never hands activation back to itself")
+               "Noctier never hands activation back to itself")
         suite.expect(!StatusItemAnchorSupport.shouldReturnActivation(to: 501, ownPID: 900, frontmostPID: nil,
                                                                      ownWindowIsKey: false, closeReason: .escape),
                "no known frontmost app means nothing is taken from anyone")
@@ -2900,7 +2950,7 @@ enum SwitcherModelFeatureTests {
         }
         suite.expect(!StatusItemAnchorSupport.shouldReturnActivation(to: 501, ownPID: 900, frontmostPID: 900,
                                                                      ownWindowIsKey: false, closeReason: nil),
-               "a close Vorssaint did not ask for leaves activation alone")
+               "a close Noctier did not ask for leaves activation alone")
 
         let showing: Set<UInt64> = [3, 7]
         suite.expect(StatusItemAnchorSupport.handbackWouldSwitchDesktop(windowSpaces: [[1], [2]],
@@ -2928,7 +2978,7 @@ enum SwitcherModelFeatureTests {
                "another app becoming active while the panel is open replaces the remembered app")
         suite.expect(StatusItemAnchorSupport.panelActivationSource(after: .appActivated(900), current: 501,
                                                                    isOwnApp: ownApp) == 501,
-               "Vorssaint taking activation back from the panel keeps the remembered app")
+               "Noctier taking activation back from the panel keeps the remembered app")
         suite.expect(StatusItemAnchorSupport.panelActivationSource(after: .appActivated(777), current: nil,
                                                                    isOwnApp: ownApp) == 777,
                "an app activated after the remembered one was dropped becomes the one to return to")
@@ -3237,7 +3287,7 @@ enum SwitcherModelFeatureTests {
         // back to the app.
         suite.expect(registeredDefaults[DefaultsKey.notchHidesMenuBarIcon] as? Bool == false,
                "Dynamic Island only takes the icon's place when asked")
-        let islandIconSuite = "com.vorssaint.tests.islandMenuBarIcon"
+        let islandIconSuite = "com.noctier.tests.islandMenuBarIcon"
         if let islandDefaults = UserDefaults(suiteName: islandIconSuite) {
             islandDefaults.removePersistentDomain(forName: islandIconSuite)
             defer { islandDefaults.removePersistentDomain(forName: islandIconSuite) }
@@ -3301,7 +3351,7 @@ enum SwitcherModelFeatureTests {
                                                                   showsCountdown: true,
                                                                   hasEndDate: false),
                "idle, hidden and indefinite Keep Awake titles need no timer")
-        let statusPlacementSuite = "com.vorssaint.tests.statusItemPlacement"
+        let statusPlacementSuite = "com.noctier.tests.statusItemPlacement"
         if let statusDefaults = UserDefaults(suiteName: statusPlacementSuite) {
             statusDefaults.removePersistentDomain(forName: statusPlacementSuite)
             suite.expect(StatusItemPlacementSupport.placementGeneration(in: statusDefaults) == 0,
@@ -3532,13 +3582,13 @@ enum SwitcherModelFeatureTests {
             return [["bundle": ["_0": bundleID]], entry]
         }
         let trackedApplications: [Any] = tracked("com.lowtechguys.Clop", allowed: true)
-            + tracked("com.vorssaint.utils", allowed: false)
-            + tracked("com.vorssaint.utils.dev", allowed: true)
+            + tracked("com.noctier.app", allowed: false)
+            + tracked("com.noctier.app.dev", allowed: true)
             + tracked("com.example.legacy", allowed: nil)
-        suite.expect(MenuBarAllowanceSupport.allowance(forBundleID: "com.vorssaint.utils",
+        suite.expect(MenuBarAllowanceSupport.allowance(forBundleID: "com.noctier.app",
                                                        trackedApplications: trackedApplications) == .disallowed,
                "an app switched off under Allow in the Menu Bar reads as disallowed")
-        suite.expect(MenuBarAllowanceSupport.allowance(forBundleID: "com.vorssaint.utils.dev",
+        suite.expect(MenuBarAllowanceSupport.allowance(forBundleID: "com.noctier.app.dev",
                                                        trackedApplications: trackedApplications) == .allowed,
                "a sibling bundle id with its own entry does not bleed over")
         suite.expect(MenuBarAllowanceSupport.allowance(forBundleID: "com.example.legacy",
@@ -3547,7 +3597,7 @@ enum SwitcherModelFeatureTests {
         suite.expect(MenuBarAllowanceSupport.allowance(forBundleID: "com.example.absent",
                                                        trackedApplications: trackedApplications) == .unknown,
                "an app Control Center has never tracked is unknown")
-        suite.expect(MenuBarAllowanceSupport.allowance(forBundleID: "com.vorssaint.utils",
+        suite.expect(MenuBarAllowanceSupport.allowance(forBundleID: "com.noctier.app",
                                                        trackedApplications: ["garbage", 3]) == .unknown,
                "a malformed store is unknown rather than a crash or a verdict")
         // The on-disk shape: an outer plist whose trackedApplications value is
@@ -3560,10 +3610,10 @@ enum SwitcherModelFeatureTests {
                                                 format: .binary, options: 0)
         }
         suite.expect(outerData.map {
-                MenuBarAllowanceSupport.allowance(forBundleID: "com.vorssaint.utils", groupContainerPlist: $0)
+                MenuBarAllowanceSupport.allowance(forBundleID: "com.noctier.app", groupContainerPlist: $0)
             } == .disallowed,
                "the nested Control Center store decodes down to the per-app verdict")
-        suite.expect(MenuBarAllowanceSupport.allowance(forBundleID: "com.vorssaint.utils",
+        suite.expect(MenuBarAllowanceSupport.allowance(forBundleID: "com.noctier.app",
                                                        groupContainerPlist: Data([0x00, 0x01])) == .unknown,
                "an unreadable store is unknown")
         let verifyIconCode = stripCommentLines((statusAnchorAppDelegateSource
@@ -3742,7 +3792,7 @@ enum SwitcherModelFeatureTests {
                "battery time is shown in the Power panel by default")
         suite.expect(registeredDefaults[DefaultsKey.monitorPwrPeripherals] as? Bool == false,
                "peripheral batteries stay out of the Power card until turned on")
-        let peripheralsSuite = "com.vorssaint.tests.powerPeripherals.\(UUID().uuidString)"
+        let peripheralsSuite = "com.noctier.tests.powerPeripherals.\(UUID().uuidString)"
         if let peripheralsDefaults = UserDefaults(suiteName: peripheralsSuite) {
             peripheralsDefaults.removePersistentDomain(forName: peripheralsSuite)
             peripheralsDefaults.set(false, forKey: DefaultsKey.menuBarPeripheralBattery)
@@ -4084,7 +4134,7 @@ enum SwitcherModelFeatureTests {
         suite.expect(iconRowLayout.panelSize.width <= screen.width * 0.96 + SwitcherIconRowLayout.padding * 2,
                "App Switcher icon-row mode stays within the visible screen")
         suite.expect(iconRowLayout.panelSize.height
-               == SwitcherIconRowLayout.previewHeight
+               == iconRowLayout.previewHeight
                + SwitcherIconRowLayout.previewGap
                + SwitcherIconRowLayout.rowHeight
                + SwitcherIconRowLayout.hintGap
@@ -4408,21 +4458,31 @@ enum SwitcherModelFeatureTests {
                                                                  selectedWindowCount: 1,
                                                                  screenVisibleFrame: screen)
         suite.expect(SwitcherIconRowLayout.scale <= 1.15,
-               "App Switcher icon-row mode caps Extra High preview scaling")
-        suite.expect(xlargeIconRowLayout.panelSize.height < 540,
-               "App Switcher icon-row mode stays compact with Extra High previews")
+               "App Switcher icon-row mode caps Extra High icon scaling")
+        UserDefaults.standard.set("large", forKey: DefaultsKey.switcherPreviewSize)
+        let largeIconRowLayout = SwitcherIconRowLayout.compute(appCount: 6,
+                                                               selectedWindowCount: 1,
+                                                               screenVisibleFrame: screen)
+        UserDefaults.standard.set("xlarge", forKey: DefaultsKey.switcherPreviewSize)
+        suite.expect(xlargeIconRowLayout.previewCardWidth > largeIconRowLayout.previewCardWidth
+               && largeIconRowLayout.previewCardWidth > SwitcherIconRowLayout.basePreviewCardWidth * 1.15,
+               "App Switcher icon-row previews still grow past Large when the screen has room")
+        suite.expect(xlargeIconRowLayout.panelSize.height <= screen.height * 0.85,
+               "App Switcher icon-row mode keeps Extra High previews inside the screen budget")
         suite.expect(xlargeIconRowLayout.panelSize.width < 950,
                "App Switcher icon-row mode avoids a giant empty backdrop with six apps")
         let xlargeSingleWindowLayout = SwitcherIconRowLayout.compute(appCount: 1,
                                                                      selectedWindowCount: 1,
                                                                      screenVisibleFrame: screen)
         suite.expectClose(Double(xlargeSingleWindowLayout.previewContentWidth),
-                    Double(SwitcherIconRowLayout.previewCardWidth),
+                    Double(xlargeSingleWindowLayout.previewCardWidth),
                     "App Switcher icon-row mode keeps a one-window preview card compact")
         suite.expectClose(Double(xlargeSingleWindowLayout.previewSurfaceWidth),
-                    Double(SwitcherIconRowLayout.previewCardWidth + SwitcherIconRowLayout.previewPanelPadding * 2),
+                    Double(xlargeSingleWindowLayout.previewCardWidth + SwitcherIconRowLayout.previewPanelPadding * 2),
                     "App Switcher icon-row mode keeps padding around a one-window preview card")
-        suite.expect(xlargeSingleWindowLayout.panelSize.width < 430,
+        suite.expect(xlargeSingleWindowLayout.panelSize.width
+               <= max(xlargeSingleWindowLayout.previewSurfaceWidth, SwitcherIconRowLayout.hintBarWidth)
+                   + SwitcherIconRowLayout.padding * 2 + 0.5,
                "App Switcher icon-row mode avoids a giant horizontal panel for one app with one window")
         if let previousPreviewSize {
             UserDefaults.standard.set(previousPreviewSize, forKey: DefaultsKey.previewSize)
@@ -4434,7 +4494,7 @@ enum SwitcherModelFeatureTests {
         } else {
             UserDefaults.standard.removeObject(forKey: DefaultsKey.switcherPreviewSize)
         }
-        let previewSizeSuite = "com.vorssaint.tests.switcher-preview-size.\(UUID().uuidString)"
+        let previewSizeSuite = "com.noctier.tests.switcher-preview-size.\(UUID().uuidString)"
         if let previewSizeDefaults = UserDefaults(suiteName: previewSizeSuite) {
             previewSizeDefaults.set("large", forKey: DefaultsKey.previewSize)
             Defaults.migrateSwitcherPreviewSize(in: previewSizeDefaults)
@@ -4453,7 +4513,7 @@ enum SwitcherModelFeatureTests {
                    "a Dock Preview size chosen after the first launch leaves the switcher at its default size")
             previewSizeDefaults.removePersistentDomain(forName: previewSizeSuite)
         }
-        let excludedAppsSuite = "com.vorssaint.tests.switcher-preview-excluded-apps.\(UUID().uuidString)"
+        let excludedAppsSuite = "com.noctier.tests.switcher-preview-excluded-apps.\(UUID().uuidString)"
         if let excludedAppsDefaults = UserDefaults(suiteName: excludedAppsSuite) {
             excludedAppsDefaults.set(["com.example.vault"], forKey: DefaultsKey.windowPreviewExcludedApps)
             Defaults.migrateSwitcherPreviewExcludedApps(in: excludedAppsDefaults)
@@ -4949,8 +5009,8 @@ enum SwitcherModelFeatureTests {
                "a click after hiding lets the Dock bring the app back")
         suite.expect(DockClickSupport.repeatDecision(lastAction: .hide, elapsed: 0.1) == .swallow,
                "an accidental double-click never hides and immediately reopens the app")
-        suite.expect(DockClickSupport.isOwnBundleIdentifier("com.vorssaint.utils")
-                && DockClickSupport.isOwnBundleIdentifier("com.vorssaint.utils.dev")
+        suite.expect(DockClickSupport.isOwnBundleIdentifier("com.noctier.app")
+                && DockClickSupport.isOwnBundleIdentifier("com.noctier.app.dev")
                 && !DockClickSupport.isOwnBundleIdentifier("com.example.editor")
                 && !DockClickSupport.isOwnBundleIdentifier(nil),
                "Dock clicks never target either build of this app")
@@ -5146,6 +5206,17 @@ enum SwitcherModelFeatureTests {
                                                    ownProcessID: 501,
                                                    pidIsEligible: { $0 != 1001 })?.pid == 1002,
                "the click lookup carries on behind a window it was told to leave alone")
+        var floatingPanel = windowServerEntry(scannedWindow, pid: 1001, number: 21)
+        floatingPanel[kCGWindowLayer as String] = NSNumber(value: Int(CGWindowLevelForKey(.floatingWindow)))
+        var highOverlay = windowServerEntry(scannedWindow, pid: 1003, number: 22)
+        highOverlay[kCGWindowLayer as String] = NSNumber(value: 25)
+        suite.expect(WindowServerSupport.windowCandidate(
+            in: [highOverlay, floatingPanel, windowServerEntry(scannedWindow, pid: 1002, number: 12)],
+            at: scannedCloseButtonPoint,
+            ownProcessID: 501,
+            pidIsEligible: { _ in true }) == WindowServerWindowCandidate(
+                pid: 1001, windowID: 21, frame: scannedWindow, isFloating: true),
+               "click lookup preserves the floating hit above a normal window for exact Accessibility resolution")
 
         // Unlike the click scan, hover must stop at our interactive surfaces
         // before making any Accessibility call, even for a tiny raised panel.
@@ -5487,6 +5558,14 @@ enum SwitcherModelFeatureTests {
                                                          modifierMask: 3,
                                                          isEnabled: false),
                "a disabled item is left alone so the fallback paste still runs")
+        suite.expect(!QuickToolsSupport.allowsNativeMatchStylePaste(bundleIdentifier: "com.apple.finder"),
+               "Finder's ⌥⇧⌘V Paste Exactly item is never pressed as match-style paste")
+        suite.expect(!QuickToolsSupport.allowsNativeMatchStylePaste(bundleIdentifier: "COM.APPLE.FINDER"),
+               "Finder bundle check is case-insensitive")
+        suite.expect(QuickToolsSupport.allowsNativeMatchStylePaste(bundleIdentifier: "com.apple.TextEdit"),
+               "other apps still use their native matching-style paste item")
+        suite.expect(QuickToolsSupport.allowsNativeMatchStylePaste(bundleIdentifier: nil),
+               "an app with no bundle identifier still checks for a native matching-style item")
 
         // Launcher grid: 8 items in 3 columns (rows of 3, 3, 2).
         suite.expect(QuickToolsSupport.gridIndex(after: 0, count: 8, columns: 3, direction: .right) == 1,
@@ -5575,6 +5654,17 @@ enum SwitcherModelFeatureTests {
                "current-desktop app stepping lands on the app's window here")
         suite.expect(SwitcherSupport.appGroups(items: currentDesktopItems).map(\.representativeIndex) == [0, 1],
                "all-desktop icon row keeps the app's most recent window as its entry")
+        let fullscreenVideo = SwitcherItem.window(id: 8, title: "", appName: "Alpha", pid: 101,
+                                                  isOnScreen: false, isFullscreen: true, frame: .zero)
+            .withHiddenSpaceState(true)
+        let videoItems = [groupedSwitcherItems[2], groupedSwitcherItems[0], fullscreenVideo]
+        suite.expect(SwitcherSupport.appGroups(items: videoItems).map(\.representativeIndex) == [0, 2],
+               "icon row returns to a full-screen video over the browser window it left on the desktop")
+        suite.expect(SwitcherSupport.appGroups(items: videoItems, currentSpaceOnly: true).map(\.representativeIndex) == [0, 1],
+               "current-desktop icon row still keeps the app's window here over a full-screen video")
+        suite.expect(SwitcherSupport.appGroups(items: [groupedSwitcherItems[0], fullscreenVideo.withHiddenSpaceState(false)])
+                       .map(\.representativeIndex) == [0],
+               "an untitled screen-sized window on this desktop does not replace the app's most recent window")
         suite.expect(SwitcherSupport.appGroups(items: [groupedSwitcherItems[2], fullscreenElsewhere],
                                                currentSpaceOnly: true).map(\.representativeIndex) == [0, 1],
                "a fullscreen window on another desktop still stands in for an app with no window here")
@@ -5900,7 +5990,7 @@ enum SwitcherModelFeatureTests {
                         suite.expect(pair.panelSize.width <= width * 0.96
                                && !many.previewFitsWithoutScrolling(cardCount: 8),
                                "App Switcher bounds multi-window previews to the display and keeps overflow scrollable")
-                        suite.expect(single.previewContentWidth == SwitcherIconRowLayout.previewCardWidth,
+                        suite.expect(single.previewContentWidth == single.previewCardWidth,
                                "App Switcher keeps single-window surfaces compact within the stable panel")
                     }
                 }
@@ -5914,14 +6004,14 @@ enum SwitcherModelFeatureTests {
                                                           selectedWindowCount: 8,
                                                           screenVisibleFrame: screen)
         var fittingCardCount = 0
-        while CGFloat(fittingCardCount + 1) * SwitcherIconRowLayout.previewCardWidth
+        while CGFloat(fittingCardCount + 1) * cappedPreview.previewCardWidth
                 + CGFloat(fittingCardCount) * SwitcherIconRowLayout.spacing
                 <= cappedPreview.previewContentWidth {
             fittingCardCount += 1
         }
         suite.expect(fittingCardCount >= 1
                && cappedPreview.previewContentWidth
-                    < SwitcherIconRowLayout.naturalPreviewWidth(cardCount: 8)
+                    < cappedPreview.naturalPreviewWidth(cardCount: 8)
                && cappedPreview.previewFitsWithoutScrolling(cardCount: fittingCardCount)
                && !cappedPreview.previewFitsWithoutScrolling(cardCount: fittingCardCount + 1),
                "App Switcher preview counts card spacing before it stops scrolling")
@@ -6060,7 +6150,7 @@ enum SwitcherModelFeatureTests {
         let singleWindowAppLayout = SwitcherIconRowLayout.compute(appCount: appGroups.count,
                                                                   selectedWindowCount: appGroups[1].windowCount,
                                                                   screenVisibleFrame: screen)
-        suite.expect(singleWindowAppLayout.previewContentWidth == SwitcherIconRowLayout.previewCardWidth,
+        suite.expect(singleWindowAppLayout.previewContentWidth == singleWindowAppLayout.previewCardWidth,
                "App Switcher icon-row layout does not reserve empty preview slots for a one-window app")
         suite.expect(DockPreviewSupport.adjacentWindowID(selectedWindowID: 22,
                                                    windowIDs: [11, 22, 33],
@@ -6679,6 +6769,32 @@ enum SwitcherModelFeatureTests {
                                                windowShortcut: .switcherWindowDefault,
                                                liveEntries: liveSwitcherEntries).isEmpty,
                "while Secure Event Input hides every key from the tap, ⌘Tab and ⌘` stay with macOS")
+        // A locked Safari private window holds secure input while it is in
+        // front. With the take-over off the tap still owns ⌘Tab, so the
+        // stand-in must hold macOS's colliding keys or the macOS switcher
+        // answers instead of the one the user chose.
+        suite.expect(SwitcherSupport.nativeHotkeyIDs(takeOverSystemShortcuts: false,
+                                               secureInputEnabled: false,
+                                               secureInputStandIn: true,
+                                               appsShortcut: .switcherDefault,
+                                               windowShortcut: .switcherWindowDefault,
+                                               liveEntries: liveSwitcherEntries) == [1, 2, 27, 220],
+               "a registered secure input stand-in holds the colliding macOS keys without the take-over")
+        suite.expect(SwitcherSupport.nativeHotkeyIDs(takeOverSystemShortcuts: false,
+                                               secureInputEnabled: false,
+                                               secureInputStandIn: true,
+                                               appsShortcut: GlobalShortcut(keyCode: Int64(kVK_Tab), modifiers: [.option]),
+                                               windowShortcut: GlobalShortcut(keyCode: Int64(kVK_ANSI_Grave), modifiers: [.option]),
+                                               liveEntries: liveSwitcherEntries).isEmpty,
+               "a stand-in for shortcuts macOS does not use leaves every macOS key alone")
+        suite.expect(SwitcherSupport.nativeHotkeyIDs(takeOverSystemShortcuts: false,
+                                               secureInputEnabled: false,
+                                               secureInputStandIn: true,
+                                               exclusiveFullscreen: true,
+                                               appsShortcut: .switcherDefault,
+                                               windowShortcut: .switcherWindowDefault,
+                                               liveEntries: liveSwitcherEntries).isEmpty,
+               "a full-screen game still gets macOS's keys back while a stand-in is registered")
         // That rule reaches macOS only through the switcher's two callers of
         // the shared take-over, and stays right only while a watch tells the
         // switcher about each change for exactly as long as it takes keys over.
@@ -6734,16 +6850,22 @@ enum SwitcherModelFeatureTests {
             contentsOfFile: "Sources/Vorssaint/UI/Settings/SwitcherSettings.swift",
             encoding: .utf8)) ?? ""
         suite.expect(switcherSettingsSource.contains(
-                         "secureInput.holder != .off, !switcherCoversSecureInput {")
+                         "SecureInputRow(blocking: switcherCoversSecureInput ? .switcherLimited : .switcher)")
                && switcherSettingsSource.contains(
                    ".onReceive(AppSwitcher.shared.$coversSecureInput) { switcherCoversSecureInput = $0 }"),
-               "Settings explains the macOS switcher under secure input only when no Carbon stand-in covers it")
+               "Settings explains what secure input suspends whether or not the switcher can still open")
         let secureInputSuspend = sourceBody(of: secureInputSwitcher, from: "func suspend() {",
                                             to: "\n    }")
         suite.expect(secureInputSuspend.contains("secureInputWatch.stop()")
-               && secureInputSwitcher.components(separatedBy: "secureInputWatch.stop()").count == 4
+               && secureInputSwitcher.components(separatedBy: "secureInputWatch.stop()").count == 3
                && secureInputSwitcher.components(separatedBy: "secureInputWatch.start()").count == 2,
-               "the secure input watch runs only while the switcher takes macOS's keys over")
+               "the secure input watch runs whenever the switcher's tap is wanted, take-over or not")
+        let takeoverOffSync = sourceBody(of: secureInputSwitcher,
+                                         from: "if !UserDefaults.standard.bool(forKey: DefaultsKey.switcherTakeOverSystemShortcuts) {",
+                                         to: "} else {\n                exclusiveFullscreenWatch.start()")
+        suite.expect(takeoverOffSync.contains("if IsSecureEventInputEnabled() {")
+               && takeoverOffSync.contains("applyNativeHotkeySuppressionIfTapLive()"),
+               "a preference sync under secure input keeps the stand-in without the take-over")
 
         // The shared take-over works on raw WindowServer ids. Same transition
         // rule as the switcher had: suppress only what is enabled now, restore
@@ -7008,6 +7130,12 @@ enum SwitcherModelFeatureTests {
         suite.expect(SwitcherSupport.letterAction(typedCharacter: "w", keyCode: 13, pinSearchEnabled: false) == .closeWindow
                && SwitcherSupport.letterAction(typedCharacter: "q", keyCode: 12, pinSearchEnabled: false) == .quitApp,
                "App Switcher panel closes a window with W and quits an app with Q")
+        suite.expect(SwitcherSupport.letterAction(typedCharacter: "h", keyCode: 4, pinSearchEnabled: false) == .hideApp
+               && SwitcherSupport.letterAction(typedCharacter: "H", keyCode: 4, pinSearchEnabled: false) == .hideApp,
+               "App Switcher panel hides an app with H like the system switcher (#3699)")
+        suite.expect(SwitcherSupport.letterAction(typedCharacter: "р", keyCode: 4, pinSearchEnabled: false) == .hideApp
+               && SwitcherSupport.letterAction(typedCharacter: "j", keyCode: 4, pinSearchEnabled: false) == nil,
+               "App Switcher panel finds H by position only on layouts with no Latin letter")
         suite.expect(SwitcherSupport.letterAction(typedCharacter: "W", keyCode: 13, pinSearchEnabled: false) == .closeWindow,
                "App Switcher panel treats the letter the same in either case")
         suite.expect(SwitcherSupport.letterAction(typedCharacter: "e", keyCode: 14, pinSearchEnabled: false) == nil
@@ -7119,7 +7247,7 @@ enum SwitcherModelFeatureTests {
                "App Switcher leaves unrelated middle-mouse-up events alone")
         let searchRecords = [
             SwitcherSearchRecord(id: "alpha", title: "Inbox", appName: "Alpha"),
-            SwitcherSearchRecord(id: "beta", title: "Vorssaint Roadmap", appName: "Beta"),
+            SwitcherSearchRecord(id: "beta", title: "Noctier Roadmap", appName: "Beta"),
             SwitcherSearchRecord(id: "gamma", title: "Café notes", appName: "Gamma"),
         ]
         suite.expect(SwitcherSupport.filteredSearchIDs(records: searchRecords, query: "") == ["alpha", "beta", "gamma"],

@@ -1,17 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Vorssaint
+// Modifications Copyright (C) 2026 Noctier Contributors
 
 import Foundation
 
 /// Static identity of the app, shared by UI, notifications and tooling.
 enum AppInfo {
-    static let name = "Vorssaint"
-    static let copyright = "© 2026 Vorssaint"
-    static let websiteURL = URL(string: "https://vorssaint.com")!
-    static let repositoryURL = URL(string: "https://github.com/vorssaint/vorssaint-utils")!
-    static let coffeeURL = URL(string: "https://buymeacoffee.com/vorssaint")!
-    static let discordURL = URL(string: "https://discord.gg/M6BwWH4BJp")!
-    static let socialURL = URL(string: "https://x.com/vorssaint")!
+    static let name = "Noctier"
+    static let copyright = "© 2026 Noctier Contributors · Original code © 2026 Vorssaint (GPL-3.0-or-later)"
+    static let websiteURL = URL(string: "https://github.com/rjmolina13/noctier")!
+    static let repositoryURL = URL(string: "https://github.com/rjmolina13/noctier")!
+    static let issuesURL = URL(string: "https://github.com/rjmolina13/noctier/issues/new")!
+    static let upstreamRepositoryURL = URL(string: "https://github.com/vorssaint/vorssaint-utils")!
+    static let licenseURL = URL(string: "https://github.com/rjmolina13/noctier/blob/main/LICENSE")!
+    static let coffeeURL = URL(string: "https://github.com/rjmolina13/noctier")!
+    static let discordURL = URL(string: "https://github.com/rjmolina13/noctier/discussions")!
+    static let socialURL = URL(string: "https://github.com/rjmolina13/noctier")!
 
     /// The bundle version. The fallback only applies to the bare binary
     /// (e.g. `--selftest`), never the shipped app, which reads its Info.plist.
@@ -39,6 +43,6 @@ enum AppInfo {
     /// this into the Developer bundle only, so you can confirm at a glance that the
     /// running dev app matches the source you are about to change. nil in the official app.
     static var buildCommit: String? {
-        Bundle.main.object(forInfoDictionaryKey: "VorssaintBuildCommit") as? String
+        Bundle.main.object(forInfoDictionaryKey: "NoctierBuildCommit") as? String
     }
 }

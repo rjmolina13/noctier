@@ -86,14 +86,32 @@ struct AgentPriceList: Equatable {
     let updated: Date
     let claude: [Model]
     var codex: [Model]
+    var gemini: [Model]
     let claudePlans: [Plan]
     let codexPlans: [Plan]
+    var geminiPlans: [Plan]
     let webSearch: Double
     let usOnlyMultiplier: Double
     /// These trailing Codex entries carry explicit tier availability. Older lists omit the section.
     var tieredModelCount: Int?
 
-    static let empty = AgentPriceList(updated: .distantPast, claude: [], codex: [], claudePlans: [], codexPlans: [],
+    init(updated: Date, claude: [Model], codex: [Model], gemini: [Model] = [],
+         claudePlans: [Plan], codexPlans: [Plan], geminiPlans: [Plan] = [],
+         webSearch: Double, usOnlyMultiplier: Double, tieredModelCount: Int? = nil) {
+        self.updated = updated
+        self.claude = claude
+        self.codex = codex
+        self.gemini = gemini
+        self.claudePlans = claudePlans
+        self.codexPlans = codexPlans
+        self.geminiPlans = geminiPlans
+        self.webSearch = webSearch
+        self.usOnlyMultiplier = usOnlyMultiplier
+        self.tieredModelCount = tieredModelCount
+    }
+
+    static let empty = AgentPriceList(updated: .distantPast, claude: [], codex: [], gemini: [],
+                                      claudePlans: [], codexPlans: [], geminiPlans: [],
                                       webSearch: 0, usOnlyMultiplier: 1)
 
     static func decode(_ data: Data) -> AgentPriceList? {
@@ -110,9 +128,19 @@ struct AgentPriceList: Equatable {
         let tiered = codex["tieredModels"] as? [[String: Any]]
         guard codex["tieredModels"] == nil || tiered != nil,
               let codexModels = models(regular, prefix: nil, tiered: tiered ?? []) else { return nil }
-        return AgentPriceList(updated: updated, claude: claudeModels, codex: codexModels,
-                              claudePlans: claudePlans, codexPlans: codexPlans, webSearch: webSearch,
-                              usOnlyMultiplier: usOnly, tieredModelCount: tiered?.count)
+        var geminiModels: [Model] = []
+        var geminiPlansList: [Plan] = []
+        if let gemini = json["gemini"] as? [String: Any] {
+            if let parsedModels = models(gemini["models"], prefix: "gemini-") {
+                geminiModels = parsedModels
+            }
+            if let parsedPlans = plans(gemini["plans"]) {
+                geminiPlansList = parsedPlans
+            }
+        }
+        return AgentPriceList(updated: updated, claude: claudeModels, codex: codexModels, gemini: geminiModels,
+                              claudePlans: claudePlans, codexPlans: codexPlans, geminiPlans: geminiPlansList,
+                              webSearch: webSearch, usOnlyMultiplier: usOnly, tieredModelCount: tiered?.count)
     }
 
     /// The newer of the list inside the app and the last one downloaded. On
@@ -130,6 +158,12 @@ struct AgentPriceList: Equatable {
             guard regular.count + count <= maximumModels else { return downloaded }
             downloaded.codex = regular + tiered
             downloaded.tieredModelCount = count
+        }
+        if downloaded.gemini.isEmpty && !shipped.gemini.isEmpty {
+            downloaded.gemini = shipped.gemini
+        }
+        if downloaded.geminiPlans.isEmpty && !shipped.geminiPlans.isEmpty {
+            downloaded.geminiPlans = shipped.geminiPlans
         }
         return downloaded
     }
@@ -265,7 +299,14 @@ enum AgentPricing {
     /// never inherits the price of the version it extends.
     static func price(for model: String, in list: AgentPriceList = AgentPricing.list) -> AgentPrice? {
         let id = normalized(model)
-        let table = id.hasPrefix("claude-") ? list.claude : list.codex
+        let table: [AgentPriceList.Model]
+        if id.hasPrefix("claude-") {
+            table = list.claude
+        } else if id.hasPrefix("gemini-") {
+            table = list.gemini
+        } else {
+            table = list.codex
+        }
         guard let match = table.filter({ matches(id, family: $0.id) })
             .max(by: { $0.id.count < $1.id.count }) else { return nil }
         // A smaller, larger or specialized sibling the list does not name is
@@ -377,6 +418,8 @@ enum AgentPlans {
     static func codex(planType: String?, list: AgentPriceList = AgentPricing.list) -> AgentPlan? {
         guard let raw = planType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
               !raw.isEmpty else { return nil }
+        // Codex reports Pro subscriptions as "prolite".
+        if raw == "prolite" { return AgentPlan(name: "Pro", monthlyPrice: nil) }
         if let plan = list.codexPlans.first(where: { $0.match == raw }) {
             return AgentPlan(name: plan.name, monthlyPrice: plan.monthly)
         }

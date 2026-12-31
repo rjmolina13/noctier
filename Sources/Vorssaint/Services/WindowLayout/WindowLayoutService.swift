@@ -86,7 +86,7 @@ final class WindowLayoutService: ObservableObject {
     /// drops it.
     private var edgeSnapStillCheckGeneration = 0
     private var edgeSnapStillCheckPending = false
-    private let edgeSnapResolveQueue = DispatchQueue(label: "com.vorssaint.edge-snap-resolve",
+    private let edgeSnapResolveQueue = DispatchQueue(label: "com.noctier.edge-snap-resolve",
                                                      qos: .userInitiated)
     private var edgeSnapPreviewPanel: NSPanel?
     private var edgeSnapPreviewGeneration = 0
@@ -441,6 +441,16 @@ final class WindowLayoutService: ObservableObject {
             || target.frame.isClose(to: settled.requested, tolerance: frameTolerance)
     }
 
+    // Some apps (including Steam) publish their main window from an accessory
+    // process. Keep the helper's PID for AX, but match it to the app in the MRU list.
+    private static func layoutOwner(of app: NSRunningApplication) -> pid_t? {
+        switch app.activationPolicy {
+        case .regular: return app.processIdentifier
+        case .accessory: return ResponsibleProcess.regularAppOwnerPid(of: app.processIdentifier)
+        default: return nil
+        }
+    }
+
     private func focusedTarget(for action: WindowLayoutAction,
                                onDenied: (String) -> Void = { _ in }) -> WindowLayoutTarget? {
         let ownBundleID = Bundle.main.bundleIdentifier
@@ -456,8 +466,26 @@ final class WindowLayoutService: ObservableObject {
             if !result.contains(pid) { result.append(pid) }
         }
 
-        guard let onScreenWindowIDs = onScreenWindowIDs() else { return nil }
-        for pid in pids {
+        let windows = WindowServerSupport.onScreenWindowInfo()
+        guard let onScreenWindowIDs = onScreenWindowIDs(in: windows) else { return nil }
+
+        // Only look for helpers if the app itself has no usable window.
+        lazy var helpers: [pid_t: [pid_t]] = {
+            var result: [pid_t: [pid_t]] = [:]
+            var seen = Set<pid_t>()
+            for window in windows {
+                guard window[kCGWindowLayer as String] as? Int == 0,
+                      let pid = window[kCGWindowOwnerPID as String] as? pid_t,
+                      seen.insert(pid).inserted,
+                      let app = NSRunningApplication(processIdentifier: pid),
+                      app.activationPolicy == .accessory,
+                      let owner = Self.layoutOwner(of: app) else { continue }
+                result[owner, default: []].append(pid)
+            }
+            return result
+        }()
+        var pending = Array(pids.reversed())
+        while let pid = pending.popLast() {
             let isFocusedOwnApp = pid == ownPID && hasFocusedResizableOwnWindow
             // One lookup by pid, not a fresh bridge of every running app on
             // each turn of a list that can hold dozens of them. The edge-snap
@@ -468,7 +496,7 @@ final class WindowLayoutService: ObservableObject {
             guard let app = NSRunningApplication(processIdentifier: pid),
                   !app.isTerminated,
                   isFocusedOwnApp
-                    || (app.activationPolicy == .regular && !app.isHidden
+                    || (Self.layoutOwner(of: app) != nil && !app.isHidden
                         && app.bundleIdentifier != ownBundleID)
             else { continue }
             let axApp = AXUIElementCreateApplication(pid)
@@ -495,6 +523,9 @@ final class WindowLayoutService: ObservableObject {
                 // Never redirect a denied placement to a different app.
                 onDenied(app.localizedName ?? app.bundleIdentifier ?? "")
                 return nil
+            }
+            if app.activationPolicy == .regular, let children = helpers[pid] {
+                pending.append(contentsOf: children.reversed())
             }
         }
         return nil
@@ -536,10 +567,9 @@ final class WindowLayoutService: ObservableObject {
         return WindowLayoutTarget(window: window, key: key, frame: frame)
     }
 
-    private func onScreenWindowIDs() -> Set<CGWindowID>? {
-        guard let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
-                                                       kCGNullWindowID) as? [[String: Any]]
-        else { return nil }
+    private func onScreenWindowIDs(in windows: [[String: Any]] = WindowServerSupport.onScreenWindowInfo())
+        -> Set<CGWindowID>? {
+        guard !windows.isEmpty else { return nil }
         return Set(windows.compactMap {
             ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value
         })
@@ -568,7 +598,8 @@ final class WindowLayoutService: ObservableObject {
         var unidentified: Set<pid_t> = []
         var active = WindowLayoutActiveWindows()
         for window in windows {
-            guard (window[kCGWindowLayer as String] as? NSNumber)?.intValue == 0,
+            guard let layer = (window[kCGWindowLayer as String] as? NSNumber)?.intValue,
+                  WindowServerSupport.isSnapEligibleWindowLayer(layer),
                   let pid = (window[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
                   let windowID = (window[kCGWindowNumber as String] as? NSNumber)?.uint32Value
             else { continue }
@@ -1659,7 +1690,7 @@ final class WindowLayoutService: ObservableObject {
             }
             guard let candidate = WindowServerWindowHitTest.candidate(at: location, pidIsEligible: {
                 guard let app = NSRunningApplication(processIdentifier: $0) else { return false }
-                return !app.isTerminated && app.activationPolicy == .regular
+                return !app.isTerminated && Self.layoutOwner(of: app) != nil
             }),
             !WindowEdgeSnapSupport.startsAtResizeHandle(location, frame: candidate.frame)
             else {
@@ -1685,7 +1716,8 @@ final class WindowLayoutService: ObservableObject {
             edgeSnapPressOrigin = pressOrigin
             edgeSnapPressCandidate = WindowServerWindowCandidate(pid: processID,
                                                                  windowID: windowID,
-                                                                 frame: initialFrame)
+                                                                 frame: initialFrame,
+                                                                 isFloating: false)
             edgeSnapResolveAttempts = 0
             edgeSnapLastResolveAt = 0
             edgeSnapFollowsMoveGesture = true
@@ -1927,13 +1959,19 @@ final class WindowLayoutService: ObservableObject {
                                        onScreenWindowIDs: Set<CGWindowID>?)
         -> (window: AXUIElement, key: WindowLayoutWindowKey)? {
         guard let app = NSRunningApplication(processIdentifier: pressCandidate.pid),
-              !app.isTerminated, app.activationPolicy == .regular else { return nil }
+              !app.isTerminated, Self.layoutOwner(of: app) != nil else { return nil }
         let axApp = AXUIElementCreateApplication(pressCandidate.pid)
         AXUIElementSetMessagingTimeout(axApp, 0.25)
         guard let window = windowsAttribute(axApp)?.first(where: {
                   AXWindowResolver.windowID(for: $0) == pressCandidate.windowID
               }) else { return nil }
         AXUIElementSetMessagingTimeout(window, 0.25)
+        // Keep the exact hit on a floating window so that rejecting it here
+        // cannot start a snap on a normal window behind it.
+        guard !pressCandidate.isFloating
+                || (app.bundleIdentifier == "com.apple.finder"
+                    && stringAttribute(window, kAXSubroleAttribute as String) == "Quick Look")
+        else { return nil }
         guard let onScreenWindowIDs,
               let target = target(from: window,
                                   app: app,
@@ -2605,7 +2643,7 @@ final class WindowLayoutService: ObservableObject {
     /// where the pointer no longer is. Coalescing, because a slow write must
     /// not build a backlog the window then animates through after the drag has
     /// finished: only the newest position is ever pending.
-    private let gestureApplyQueue = DispatchQueue(label: "com.vorssaint.window-gesture-apply",
+    private let gestureApplyQueue = DispatchQueue(label: "com.noctier.window-gesture-apply",
                                                   qos: .userInteractive)
     private let gestureApplyLock = NSLock()
     private var pendingGestureApply: (gesture: WindowPointerGesture, pointer: CGPoint)?
@@ -2696,7 +2734,7 @@ final class WindowLayoutService: ObservableObject {
                   let pid = WindowServerSupport.ownerProcessID(ofWindowID: windowID),
                   pid != ProcessInfo.processInfo.processIdentifier,
                   let app = NSRunningApplication(processIdentifier: pid),
-                  !app.isTerminated, app.activationPolicy == .regular else { return nil }
+                  !app.isTerminated, Self.layoutOwner(of: app) != nil else { return nil }
             let axApp = AXUIElementCreateApplication(pid)
             // This extra search runs inside the mouse tap. Its whole scan must
             // fit one short budget, not a fresh timeout for every app window.
@@ -2715,7 +2753,7 @@ final class WindowLayoutService: ObservableObject {
               pid != ProcessInfo.processInfo.processIdentifier,
               let app = NSRunningApplication(processIdentifier: pid),
               !app.isTerminated,
-              app.activationPolicy == .regular,
+              Self.layoutOwner(of: app) != nil,
               let frame = frame(of: window),
               frame.size.width > 80,
               frame.size.height > 80,

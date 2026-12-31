@@ -57,7 +57,7 @@ final class DiskImageInstallerService {
         let output: Data
     }
 
-    private let workQueue = DispatchQueue(label: "com.vorssaint.utils.disk-image-installer",
+    private let workQueue = DispatchQueue(label: "com.noctier.app.disk-image-installer",
                                           qos: .utility)
     private var mountObserver: NSObjectProtocol?
     private var pending: [Candidate] = []
@@ -158,6 +158,7 @@ final class DiskImageInstallerService {
         let useUserApplications = UserDefaults.standard.bool(
             forKey: DefaultsKey.diskImageInstallerUseUserApplications)
         guard apps.count == 1, let appURL = apps.first,
+              DiskImageInstallerSupport.hasApplicationsLink(in: mountURL, fileManager: fm),
               let collisionURLs = DiskImageInstallerSupport.collisionURLs(for: appURL,
                 useUserApplications: useUserApplications,
                 fileManager: fm),

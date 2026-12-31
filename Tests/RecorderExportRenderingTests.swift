@@ -30,6 +30,7 @@ enum RecorderExportRenderingTests {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         try opaqueScaledGIFs(suite, folder: folder)
+        windowCornersShowBackdrop(suite)
         let take = RecorderTakeStore.Take(id: UUID(), folder: folder)
         let writer = try AVAssetWriter(outputURL: take.videoURL, fileType: .mov)
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
@@ -84,6 +85,16 @@ enum RecorderExportRenderingTests {
                     && composition?.instructions.count == 1
                     && composition?.instructions.first?.timeRange.duration == masterDuration,
                    "an edited recording is drawn by its own compositor over the whole timeline: \(compositor)")
+            // The compositor draws sRGB. A player not told so showed the
+            // preview too dark; a reader told so would write the wrong curve.
+            let shown = await RecorderComposer.videoComposition(
+                track: masterTrack, asset: master, duration: CMTime(value: 2, timescale: 1), frameRate: 60,
+                composer: composer, sourceSize: CGSize(width: 128, height: 128),
+                outputSize: composer.canvasSize, forDisplay: true)
+            suite.expect(shown?.colorTransferFunction == kCVImageBufferTransferFunction_sRGB as String
+                    && shown?.colorPrimaries == AVVideoColorPrimaries_ITU_R_709_2
+                    && composition?.colorTransferFunction == nil,
+                   "only the composition a player shows says its frames are sRGB")
         } else {
             suite.expect(false, "the edited fixture builds a plan")
         }
@@ -220,6 +231,66 @@ enum RecorderExportRenderingTests {
                              "GIF rotation and mirroring match the displayed source, difference \(difference)")
             }
         }
+    }
+
+    /// A recorded window's rounded corners are transparent on screen and
+    /// black in the master. On a backdrop they show the backdrop, as the
+    /// window does on the desktop; without one the video stays a rectangle.
+    private static func windowCornersShowBackdrop(_ suite: TestSuite) {
+        let size = CGSize(width: 160, height: 100)
+        let bounds = CGRect(origin: .zero, size: size)
+        // Core Graphics counts from the bottom, so this is the top-left corner.
+        let corner = CGRect(x: 0, y: 80, width: 20, height: 20)
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let drawing = CGContext(data: nil, width: 160, height: 100, bitsPerComponent: 8,
+                                      bytesPerRow: 0, space: space,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return suite.expect(false, "window shape fixture is drawn") }
+        drawing.setFillColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1))
+        drawing.fill(bounds)
+        drawing.clear(corner)
+        guard let window = drawing.makeImage(),
+              let shape = RecorderSupport.windowMask(fromAlphaOf: window)
+        else { return suite.expect(false, "a window's transparency becomes its shape") }
+
+        let master = CIImage(color: .black).cropped(to: corner)
+            .composited(over: CIImage(color: CIColor(red: 1, green: 0, blue: 0)).cropped(to: bounds))
+        let context = CIContext()
+        func pixel(_ image: CIImage, _ point: CGPoint) -> [UInt8] {
+            var rgba = [UInt8](repeating: 0, count: 4)
+            context.render(image, toBitmap: &rgba, rowBytes: 4,
+                           bounds: CGRect(x: point.x, y: point.y, width: 1, height: 1),
+                           format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
+            return rgba
+        }
+
+        var document = RecorderEditDocument()
+        document.showsPointer = false
+        document.zoomEnabled = false
+        document.backdrop = ScreenshotSupport.BackdropStyle(kind: .solid, colors: [[0, 0, 1]],
+                                                            padding: 0.5).encoded()
+        for windowMask in [shape, nil] {
+            guard let plan = RecorderComposer.makePlan(document: document, track: RecorderPointerTrack(),
+                    sourceSize: size, frameRate: 60, duration: 1, windowMask: windowMask)
+            else { return suite.expect(false, "a backdrop composes the recording") }
+            let rendered = RecorderComposer(plan: plan).render(master, at: 0)
+            let card = plan.cardRect
+            let top = pixel(rendered, CGPoint(x: card.minX + 2, y: card.maxY - 2))
+            let middle = pixel(rendered, CGPoint(x: card.midX, y: card.midY))
+            suite.expect(middle[0] > 200 && middle[2] < 40, "the window itself is drawn unchanged")
+            if windowMask != nil {
+                suite.expect(top[2] > 200 && top[0] < 40,
+                             "a window's transparent corner shows the backdrop, not black")
+            } else {
+                suite.expect(top[0] < 40 && top[1] < 40 && top[2] < 40,
+                             "a recording without a window shape keeps its own corner pixels")
+            }
+        }
+
+        document.backdrop = ""
+        let plain = RecorderComposer.makePlan(document: document, track: RecorderPointerTrack(),
+            sourceSize: size, frameRate: 60, duration: 1, windowMask: shape)
+        suite.expect(plain == nil, "without a backdrop a window shape alone composes nothing")
     }
 
     private static func opaqueScaledGIFs(_ suite: TestSuite, folder: URL) throws {

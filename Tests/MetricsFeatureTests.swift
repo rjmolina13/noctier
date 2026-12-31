@@ -51,6 +51,22 @@ enum MetricsFeatureTests {
         expectEqual(MetricFormat.diskBytes(1_000_000_000), "1.0 GB", "disk bytes keep the decimal 1000 base")
         expectEqual(MetricFormat.diskBytesPrecise(14_878_047_232_000), "14.88 TB",
                     "precise disk bytes keep SMART totals readable")
+        // The unit and the decimal follow the number as printed, so a disk just
+        // short of a terabyte never reads "1000 GB" and 9.96 GB never "10.0 GB".
+        expectEqual(MetricFormat.diskBytes(999_400_000_000), "999 GB", "disk bytes short of the edge stay in GB")
+        expectEqual(MetricFormat.diskBytes(999_600_000_000), "1.0 TB", "disk bytes that round to 1000 GB read as TB")
+        expectEqual(MetricFormat.diskBytes(9_940_000_000), "9.9 GB", "disk bytes under ten keep the decimal")
+        expectEqual(MetricFormat.diskBytes(9_960_000_000), "10 GB", "disk bytes that round to ten drop the decimal")
+        expectEqual(MetricFormat.diskBytesPrecise(999_600_000_000), "1.00 TB",
+                    "precise disk bytes that round to 1000 GB read as TB")
+        expectEqual(MetricFormat.diskBytesPrecise(9_960_000_000), "10 GB",
+                    "precise disk bytes that round to ten drop the decimal")
+        expectEqual(MetricFormat.diskBytesPrecise(999_999_000_000_000), "1.00 PB",
+                    "precise disk bytes that round to 1000 TB read as PB")
+        expectEqual(MetricFormat.diskBytesPrecise(999_700_000_000_000), "999.70 TB",
+                    "precise terabytes short of the edge keep their two decimals")
+        expectEqual(MetricFormat.bytes(10_199), "10 KB", "a total that rounds to ten drops the decimal")
+        expectEqual(MetricFormat.bytes(10_178), "9.9 KB", "a total under ten keeps the decimal")
 
         expectEqual(MetricFormat.bytesPerSec(0), "0 B/s", "rate zero")
         expectEqual(MetricFormat.bytesPerSec(2 * 1024 * 1024), "2.0 MB/s", "rate 2M")
@@ -273,6 +289,23 @@ enum MetricsFeatureTests {
         expectEqual(DiskMenuBarStyle.percent.value(for: emptyDisk), "0%", "disk menu bar zero capacity")
         expectEqual(DiskMenuBarStyle.free.value(for: emptyDisk), "0 B", "disk menu bar zero available space")
         expectEqual(DiskMenuBarStyle.used.value(for: emptyDisk), "0 B", "disk menu bar zero used space")
+        var internalData = diskDevice
+        internalData.id = "/Volumes/Internal"
+        internalData.mountPath = "/Volumes/Internal"
+        var externalStartup = diskDevice
+        externalStartup.id = "/"
+        externalStartup.name = "External SSD"
+        externalStartup.isInternal = false
+        var externalBackup = externalStartup
+        externalBackup.id = "/Volumes/Backup"
+        externalBackup.mountPath = "/Volumes/Backup"
+        suite.expect(DiskReading(devices: [internalData, externalStartup]).primaryDevice?.name == "External SSD",
+                     "menu bar disk follows an external startup volume over an internal drive")
+        suite.expect(DiskReading(devices: [externalBackup, internalData]).primaryDevice?.mountPath == "/Volumes/Internal",
+                     "menu bar disk falls back to the internal volume without a startup volume")
+        suite.expect(DiskReading(devices: [externalBackup]).primaryDevice?.mountPath == "/Volumes/Backup",
+                     "menu bar disk falls back to the first volume")
+        suite.expect(DiskReading().primaryDevice == nil, "menu bar disk is empty without volumes")
         suite.expect(diskDevice.purgeableBytes == 28_000_000_000, "disk reading preserves purgeable bytes")
         suite.expectClose(diskDevice.usedFraction, 163.0 / 245.0, "disk used fraction reflects physical used bytes")
 
@@ -348,6 +381,16 @@ enum MetricsFeatureTests {
                                                       externalConnected: false),
                     "battery.0",
                     "an unplugged Mac keeps the level thresholds it always had")
+        // The island keeps the level while charging and lays the bolt over it
+        // itself, since SF Symbols has no partial battery with a bolt (#3030).
+        expectEqual(BatteryPowerSupport.levelSymbol(percent: 42), "battery.50",
+                    "a charging battery at 42% still draws half full")
+        expectEqual(BatteryPowerSupport.levelSymbol(percent: 100), "battery.100",
+                    "a full battery draws full")
+        suite.expect(BatteryPowerSupport.showsBolt(isCharging: true, externalConnected: false)
+                     && BatteryPowerSupport.showsBolt(isCharging: false, externalConnected: true)
+                     && !BatteryPowerSupport.showsBolt(isCharging: false, externalConnected: false),
+                     "the bolt follows a charge or the adapter, never an unplugged Mac")
 
         suite.expect(BatteryPowerSupport.state(isCharging: false,
                                                externalConnected: true,
@@ -524,6 +567,71 @@ enum MetricsFeatureTests {
                "peripheral battery keeps one row per Bluetooth identity")
         suite.expect(!gattDevices.contains { $0.name == "Invalid Accessory" },
                "peripheral battery rejects invalid standard Bluetooth percentages")
+        let powerSourceXML = Data([
+            powerSourcePlist(name: "InternalBattery-0", identifier: nil, capacity: 80,
+                             type: "InternalBattery"),
+            powerSourcePlist(name: "soundcore Space Q45", identifier: "2", capacity: 17,
+                             category: "Headset"),
+            powerSourcePlist(name: "Travel Pointer", identifier: "3", capacity: 64,
+                             category: "Mouse"),
+            powerSourcePlist(name: "Beats Pill", identifier: "4", capacity: 10,
+                             category: "Headset"),
+            powerSourcePlist(name: "Long Range Speaker", identifier: "9", capacity: 250,
+                             maximum: 500, category: "Headset"),
+            powerSourcePlist(name: "Unreadable Accessory", identifier: "6", capacity: nil),
+            powerSourcePlist(name: "Oversized Accessory", identifier: "7", capacity: 101),
+            powerSourcePlist(name: "Back-UPS XS 1400U", identifier: "ups", capacity: 100,
+                             type: "UPS"),
+            powerSourcePlist(name: "AirPods Pro", identifier: "airpods-left", capacity: 92,
+                             category: "Headset", group: "airpods-group"),
+            powerSourcePlist(name: "AirPods Pro", identifier: "airpods-right", capacity: 90,
+                             category: "Headset", group: "airpods-group"),
+            powerSourcePlist(name: "AirPods Pro", identifier: "airpods-case", capacity: 30,
+                             category: "Audio Battery Case", group: "airpods-group"),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist><dict><key>Name",
+        ].joined(separator: "\n").utf8)
+        let accessoryDevices = PeripheralBatterySupport.accessoryDevices(
+            fromPowerSourceXML: powerSourceXML, knownKinds: bluetoothKinds)
+        suite.expect(accessoryDevices.contains(PeripheralBatteryDevice(id: "Accessory:3",
+                                                                  name: "Travel Pointer",
+                                                                  percent: 64,
+                                                                  kind: .mouse)),
+               "peripheral battery parses an accessory from pmset with its known kind")
+        suite.expect(accessoryDevices.contains(PeripheralBatteryDevice(id: "Accessory:4",
+                                                                  name: "Beats Pill",
+                                                                  percent: 10,
+                                                                  kind: .audio)),
+               "peripheral battery takes a pmset accessory's kind from its category")
+        suite.expect(accessoryDevices.contains(PeripheralBatteryDevice(id: "Accessory:9",
+                                                                  name: "Long Range Speaker",
+                                                                  percent: 50,
+                                                                  kind: .audio)),
+               "peripheral battery derives a percentage from mAh capacities")
+        suite.expect(accessoryDevices.first { $0.name == "AirPods Pro" }
+                == PeripheralBatteryDevice(id: "Accessory:airpods-group",
+                                           name: "AirPods Pro",
+                                           percent: 30,
+                                           kind: .audio),
+               "peripheral battery reports one grouped pmset accessory at its lowest part")
+        suite.expect(!accessoryDevices.contains { $0.name.hasPrefix("InternalBattery") },
+               "peripheral battery leaves the Mac's own battery out of the accessory list")
+        suite.expect(!accessoryDevices.contains { $0.name.contains("UPS") },
+               "peripheral battery leaves a UPS out of the accessory list")
+        suite.expect(!accessoryDevices.contains { $0.name == "Unreadable Accessory" }
+               && !accessoryDevices.contains { $0.name == "Oversized Accessory" },
+               "peripheral battery skips malformed and out-of-range pmset entries")
+        suite.expect(!accessoryDevices.contains { $0.name == "Broken Plist" },
+               "peripheral battery skips a truncated pmset property list")
+        suite.expect(PeripheralBatterySupport.accessoryDevices(fromPowerSourceXML: Data()).isEmpty,
+               "peripheral battery reads no accessories from empty pmset output")
+        let mergedAccessories = PeripheralBatterySupport.mergingAccessoryDevices(accessoryDevices,
+                                                                                 into: bluetoothDevices)
+        suite.expect(mergedAccessories.first { $0.name.caseInsensitiveCompare("soundcore Space Q45") == .orderedSame }?.percent == 100,
+               "peripheral battery keeps richer profiler data over a duplicate pmset reading")
+        suite.expect(mergedAccessories.contains { $0.name == "Beats Pill" },
+               "peripheral battery adds a pmset accessory the profiler omitted")
+        suite.expect(mergedAccessories.first { $0.name == "Travel Pointer" }?.percent == 64,
+               "peripheral battery keeps one row per accessory identity")
         let keyboard = PeripheralBatteryDevice(id: "keyboard",
                                                name: "Magic Keyboard",
                                                percent: 78,
@@ -1099,6 +1207,11 @@ enum MetricsFeatureTests {
         suite.expect(CPUCoreTopology.groups(levels: twoLevels, cores: registryCores,
                                             slots: [6, 0, 7, 1, 8, 2, 9, 3, 4, 5]).first?.indices == [0, 2, 4, 6],
                "group indices address the sampler's processor order")
+        let superAndPerformance = [(name: "Super", count: 6), (name: "Performance", count: 12)]
+        let m5ProCores = (0..<18).map { (id: $0, type: $0 % 3 == 0 ? "P" : "M") }
+        suite.expect(CPUCoreTopology.groups(levels: superAndPerformance, cores: m5ProCores, slots: Array(0..<18))
+                .map(\.name) == ["Super", "Performance"],
+               "an M5 Pro's \"P\" and \"M\" clusters are its Super and Performance cores")
         for broken in [Array(registryCores.dropLast()), registryCores + [registryCores[0]],
                        registryCores.map { (id: $0.id, type: "?") }] {
             suite.expect(CPUCoreTopology.groups(levels: twoLevels, cores: broken, slots: Array(0..<10)).map(\.name) == ["CPU"],
@@ -1276,5 +1389,39 @@ enum MetricsFeatureTests {
         }
 
         MetricFormat.locale = originalLocale
+    }
+
+    /// One power source as `pmset -g accps -xml` prints it, followed by the
+    /// next document directly: macOS concatenates complete property lists.
+    private static func powerSourcePlist(name: String,
+                                         identifier: String?,
+                                         capacity: Int?,
+                                         maximum: Int? = nil,
+                                         type: String = "Accessory Source",
+                                         category: String? = nil,
+                                         group: String? = nil) -> String {
+        var keys: [String] = []
+        if let identifier {
+            keys.append("<key>Accessory Identifier</key><string>\(identifier)</string>")
+        }
+        if let capacity {
+            keys.append("<key>Current Capacity</key><integer>\(capacity)</integer>")
+        }
+        if let maximum {
+            keys.append("<key>Max Capacity</key><integer>\(maximum)</integer>")
+        }
+        if let category {
+            keys.append("<key>Accessory Category</key><string>\(category)</string>")
+        }
+        if let group {
+            keys.append("<key>Group Identifier</key><string>\(group)</string>")
+        }
+        keys.append("<key>Name</key><string>\(name)</string>")
+        keys.append("<key>Type</key><string>\(type)</string>")
+        return """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0"><dict>\(keys.joined())</dict></plist>
+        """
     }
 }
