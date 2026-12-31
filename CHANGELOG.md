@@ -6,6 +6,22 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [3.4.8] - 2026-12-31
+
+### Summary
+Initial public release of Noctier, an independent GPL-3.0-or-later fork of Vorssaint with Menu Bar Tray management, Antigravity quota tracking, local-first captures, and GitHub Issue feedback reporting.
+
+### Added
+- Menu Bar Tray manager to organize, hide, and reveal macOS menu bar status items directly from Noctier.
+- Antigravity usage and quota tracking alongside Claude, Codex, and Gemini monitors in Dynamic Island and Agent Usage settings.
+- Local-first screenshot and screen recording saves under `~/Pictures/Noctier/Captures/` with Finder reveal and zero third-party uploads.
+- In-app GitHub Issue feedback workflow that captures a local screenshot or screen recording into `~/Pictures/Noctier/Issues/`, displays the local file path, and opens a pre-filled issue template on `rjmolina13/noctier`.
+- Reusable self-signed CI release pipeline with `SHA256SUMS` verification and a starter Homebrew Cask template (`Casks/noctier.rb`).
+
+### Changed
+- Rebranded the application, bundle identifier (`com.noctier.app`), and artwork to Noctier with the flat Horizon Eclipse icon while migrating existing user settings from `com.vorssaint.utils`.
+- Added hyperlinked Vorssaint fork and GPL-3.0-or-later attribution in Settings → About and `README.md`.
+
 ## [3.4.7] - 2026-12-21
 
 ### Summary

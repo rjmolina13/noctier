@@ -301,11 +301,15 @@ enum AntigravityHookServerTests {
         }
 
         // Test statusLine JSON parsing over the local Unix domain socket.
+        let receivedLock = NSLock()
         var received: [AntigravityHookServer.StatusLineQuota] = []
         let semaphore = DispatchSemaphore(value: 0)
         server.onStatusLineQuota = { quota in
+            receivedLock.lock()
             received.append(quota)
-            if received.count >= 2 {
+            let done = received.count >= 2
+            receivedLock.unlock()
+            if done {
                 semaphore.signal()
             }
         }
@@ -338,17 +342,20 @@ enum AntigravityHookServerTests {
                      "statusLine payloads send cleanly over Unix socket")
 
         _ = semaphore.wait(timeout: .now() + 2.0)
-        suite.expect(received.count == 2,
+        receivedLock.lock()
+        let snapshot = received
+        receivedLock.unlock()
+        suite.expect(snapshot.count == 2,
                      "AntigravityHookServer delivers both parsed statusLine quota events")
-        if received.count == 2 {
-            let pro = received.first { $0.planName == "pro" }
+        if snapshot.count == 2 {
+            let pro = snapshot.first { $0.planName == "pro" }
             suite.expect(pro != nil
                             && pro?.windows.first?.resetsAt == AgentTimestamp.parse("2026-12-29T11:00:00Z"),
                          "statusLine parses plan tier and reset_time")
             suite.expectClose(pro?.windows.first?.usedPercent ?? -1, 28.0,
                               "statusLine parses used_percentage")
 
-            let ultra = received.first { $0.planName == "ultra" }
+            let ultra = snapshot.first { $0.planName == "ultra" }
             suite.expect(ultra != nil,
                          "statusLine parses plan_name")
             suite.expectClose(ultra?.windows.first?.usedPercent ?? -1, 60.0,
