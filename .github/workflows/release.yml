@@ -115,7 +115,7 @@ jobs:
             codesign --force --sign "$IDENTITY" "$DMG"
             codesign --verify --strict "$DMG"
           else
-            echo "No named signing identity imported — leaving DMG unsigned (verified via SHA256SUMS)."
+            echo "No named signing identity imported; leaving DMG unsigned (verified via SHA256SUMS)."
           fi
 
       - name: Optional Apple notarization (DMG)
@@ -137,16 +137,15 @@ jobs:
             else
               printf 'Noctier %s release.\n\n' "$VERSION"
             fi
-            cat <<'EOF'
-### Install (macOS 14+ Apple Silicon)
-
-1. Open the `.dmg` below and drag **Noctier.app** into `/Applications`.
-2. Because community builds are self-signed (no Apple Developer certificate), clear the browser quarantine flag once before first launch:
-   ```sh
-   xattr -cr /Applications/Noctier.app
-   ```
-   Or install via Homebrew tap: `brew tap rjmolina13/tap && brew install --cask noctier`.
-EOF
+            printf '%s\n' \
+              '### Install (macOS 14+ Apple Silicon)' \
+              '' \
+              '1. Open the `.dmg` below and drag **Noctier.app** into `/Applications`.' \
+              '2. Because community builds are self-signed (no Apple Developer certificate), clear the browser quarantine flag once before first launch:' \
+              '   ```sh' \
+              '   xattr -cr /Applications/Noctier.app' \
+              '   ```' \
+              '   Or install via Homebrew tap: `brew tap rjmolina13/tap && brew install --cask noctier`.'
           } > "$NOTES_FILE"
           {
             echo "file=$NOTES_FILE"
